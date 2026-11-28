@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"crypto/subtle"
+	_ "embed"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -75,6 +76,7 @@ func New(o Options) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /icon.png", iconPNG)
 	mux.HandleFunc("GET /server.json", s.serverDoc)
 	mux.HandleFunc("GET /scrub/{name}", s.scrub)
 	mux.HandleFunc("DELETE /scrub/{name}", s.scrubCancel)
@@ -91,6 +93,17 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("POST /trakt/watched", s.traktWatched)
 
 	return cors(s.auth(mux))
+}
+
+// icon is the app icon (Marquee's ticket), for the Unraid template's Icon URL.
+//
+//go:embed icon.png
+var icon []byte
+
+func iconPNG(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(icon)
 }
 
 func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
@@ -242,7 +255,7 @@ func cors(next http.Handler) http.Handler {
 }
 
 // auth enforces SERVER_TOKEN: "Authorization: Bearer <t>" or a "/k/<t>/" path
-// prefix, which is stripped before routing. /healthz is always open.
+// prefix, which is stripped before routing. /healthz and /icon.png are always open.
 func (s *server) auth(next http.Handler) http.Handler {
 	token := s.Config.Token
 	if token == "" {
@@ -252,7 +265,7 @@ func (s *server) auth(next http.Handler) http.Handler {
 		return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/icon.png" {
 			next.ServeHTTP(w, r)
 			return
 		}

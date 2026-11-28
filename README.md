@@ -20,6 +20,7 @@ Status: skeleton plus library, TMDB and OMDb routes. The scrub engine is still t
 | `GET /server.json` | capability document |
 | `GET /library/movie/{imdb}` | `{"sources":[{server,fileKey,title,url,size,resolution,hdr,audio}]}` (404 until Jellyfin or Emby is configured) |
 | `GET /library/series/{imdb}/{season}/{episode}` | same shape for one episode |
+| `GET /icon.png` | the app icon, for the Unraid template (always open) |
 | `GET /tmdb/3/...`, `GET /omdb/{imdb}.json` | cached TMDB / OMDb lookups |
 | `GET /events` | server-sent events: `trakt.rows` when the Trakt rows change; a `: ping` comment every 25 s |
 | `GET /trakt/status` | `{signedIn,user,pending,error}` (404 until `TRAKT_CLIENT_ID` is set) |
