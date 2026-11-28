@@ -38,6 +38,8 @@ type Service struct {
 	width    int
 	hwaccel  string
 	queueCap int
+	streams  bool                 // pictures for streams too
+	fine     bool                 // the fine set after the coarse one
 	lib      *mediaserver.Library // nil when no Jellyfin/Emby is set
 
 	titleMu sync.Mutex // titles/*.json
@@ -81,6 +83,8 @@ func New(ctx context.Context, cfg config.Config, probe config.Probe, lib *medias
 		width:    cfg.ScrubWidth,
 		hwaccel:  probe.HWAccel,
 		queueCap: cfg.ScrubQueue,
+		streams:  cfg.ScrubStreams,
+		fine:     cfg.ScrubFine,
 		lib:      lib,
 		jobs:     map[string]*job{},
 		wake:     make(chan struct{}, 1),
@@ -353,6 +357,11 @@ func (s *Service) make(ctx context.Context, j *job, m *Meta) error {
 		if err := writeBIF(s.st.path(j.key, "partial.bif"), pics, uint32(coarseS*1000)); err != nil {
 			return err
 		}
+		if !s.fine { // only the one-a-minute set: it is the final one
+			m.IntervalMs, m.Count = coarseS*1000, len(pics)
+			os.Remove(s.st.path(j.key, "partial.bif"))
+			return writeBIF(s.st.path(j.key, "index.bif"), pics, uint32(coarseS*1000))
+		}
 		m.State = stPartial
 		s.st.writeMeta(m)
 		s.log.Info("scrub coarse ready", "key", j.key, "pictures", len(pics))
@@ -530,6 +539,11 @@ func (s *Service) ServeBIF(w http.ResponseWriter, r *http.Request, key string) {
 		title = ""
 	}
 	durMs, _ := strconv.ParseInt(q.Get("durationMs"), 10, 64)
+
+	if !library && !s.streams && !exists(final) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "pictures for streams are off"}, 0)
+		return
+	}
 
 	// A library video: the media server's own pictures first (Jellyfin trickplay, Emby BIF).
 	if library && !exists(final) {

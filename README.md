@@ -38,6 +38,8 @@ With `SERVER_TOKEN` set, send `Authorization: Bearer <token>` or prefix the path
 
 All optional. One `.env` file works for Docker, Compose and Unraid.
 
+The admin page (Settings, Integrations and Scrub pictures) can set the keys, addresses and the two `SCRUB_STREAMS`/`SCRUB_FINE` switches too. It keeps them in `<data>/settings.json` (mode 600), they win over the environment, and saving one restarts the server in place (same process id) to apply it.
+
 | Variable | Default | Notes |
 |---|---|---|
 | `SERVER_LISTEN` | `:8098` | |
@@ -54,6 +56,8 @@ All optional. One `.env` file works for Docker, Compose and Unraid.
 | `SCRUB_HWACCEL`, `SCRUB_DEVICE` | `auto`, `/dev/dri/renderD128` | `auto` = VAAPI if the probe passes, else software; also `vaapi`, `none` |
 | `SCRUB_JOBS`, `SCRUB_HOST_CONNS`, `SCRUB_HOST_LIMITS`, `SCRUB_QUEUE`, `SCRUB_MAX_GB` | `1`, `4`, `real-debrid.com=8`, `20`, `0` | |
 | `SCRUB_ALLOW_HOSTS` | unset | comma list; unset = any public host |
+| `SCRUB_STREAMS`, `SCRUB_FINE` | `true`, `true` | pictures for streams (not only library files); the every-`SCRUB_INTERVAL_S` set after the one-a-minute set |
+| `RADARR_URL`, `RADARR_API_KEY` | unset | downloads go through Radarr; its Connect, Webhook can call `POST /radarr/webhook` so the queue updates at once |
 | `FFMPEG_PATH` | `/usr/lib/jellyfin-ffmpeg/ffmpeg` in the image | |
 
 ## Run

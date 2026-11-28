@@ -288,6 +288,12 @@ func Name(r *http.Request) string {
 			return s
 		}
 	}
+	return Address(r)
+}
+
+// Address is the caller's address: the first X-Forwarded-For entry, else the
+// connection's.
+func Address(r *http.Request) string {
 	if f := r.Header.Get("X-Forwarded-For"); f != "" { // behind Traefik
 		if h := strings.TrimSpace(strings.Split(f, ",")[0]); h != "" {
 			return h

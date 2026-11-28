@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -257,6 +258,8 @@ type QueueItem struct {
 	State    string  `json:"state"` // downloading | queued | importing | warning | done
 	Client   string  `json:"client"`
 	Protocol string  `json:"protocol"`
+	Label    string  `json:"label"`             // "2160p DV Remux", read from the release name
+	AskedBy  string  `json:"askedBy,omitempty"` // filled in by the server from its grab log
 }
 
 // Queue lists what Radarr is downloading now.
@@ -284,6 +287,10 @@ func (c *Client) Queue(ctx context.Context) ([]QueueItem, error) {
 	for _, r := range q.Records {
 		it := QueueItem{ID: r.ID, MovieID: r.MovieID, Release: r.Title, Size: r.Size, Left: r.SizeLeft,
 			TimeLeft: r.TimeLeft, Client: r.DownloadClient, Protocol: r.Protocol}
+		{
+			p := parse(r.Title, int64(r.Size))
+			it.Label = strings.TrimSpace(strings.Join(nonEmpty(resName(p.Res), pictureName(p.Picture), p.Kind), " "))
+		}
 		if r.Movie != nil {
 			it.Title, it.Year, it.TMDB = r.Movie.Title, r.Movie.Year, r.Movie.TMDB
 		}
@@ -309,4 +316,28 @@ func (c *Client) Queue(ctx context.Context) ([]QueueItem, error) {
 		out = append(out, it)
 	}
 	return out, nil
+}
+
+func resName(r int) string {
+	if r == 0 {
+		return ""
+	}
+	return strconv.Itoa(r) + "p"
+}
+
+func pictureName(p string) string {
+	if p == "SDR" {
+		return ""
+	}
+	return p
+}
+
+func nonEmpty(s ...string) []string {
+	var out []string
+	for _, v := range s {
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }

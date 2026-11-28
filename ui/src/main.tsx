@@ -9,6 +9,7 @@ import {
   LumenShell,
   NavGroup,
   NoteLine,
+  useShell,
 } from '@columenlabs/lumen-ui';
 import { Badge } from '@columenlabs/lumen-ui/ui/badge';
 import { Button } from '@columenlabs/lumen-ui/ui/button';
@@ -24,32 +25,13 @@ import {
   createRoute,
   createRouter,
 } from '@tanstack/react-router';
-import { CompassIcon, DownloadIcon, FilmIcon, GaugeIcon, InfoIcon, SearchIcon } from 'lucide-react';
+import { CompassIcon, DownloadIcon, FilmIcon, GaugeIcon, ImagesIcon, InfoIcon, LayoutDashboardIcon, SearchIcon, TvIcon } from 'lucide-react';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './app.css';
 
-/* ---------- api ---------- */
-
-class ApiError extends Error {}
-
-async function api<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), init?.timeoutMs ?? 15_000);
-  try {
-    const headers = new Headers(init?.headers);
-    headers.set('X-Marquee-Client', 'Admin page'); // the server counts third-party calls per client
-    const r = await fetch(path, { ...init, headers, signal: ctl.signal });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new ApiError(body?.error ?? `The server answered ${r.status}`);
-    return body as T;
-  } catch (e) {
-    if (e instanceof ApiError) throw e;
-    throw new ApiError(ctl.signal.aborted ? 'The server took too long' : 'Could not reach the server');
-  } finally {
-    clearTimeout(t);
-  }
-}
+import { api } from './api';
+import { Overview, Pictures, Tvs, settingsGroups, useNotes } from './admin';
 
 const IMG = 'https://image.tmdb.org/t/p/w342';
 
@@ -120,6 +102,8 @@ type QueueItem = {
   timeLeft: string;
   state: string;
   client: string;
+  label: string;
+  askedBy?: string;
 };
 
 /* ---------- posters ---------- */
@@ -211,7 +195,7 @@ function TitleDrawer({ t, onClose }: { t: Title | null; onClose: () => void }) {
       title={t.name}
       description={[t.year, t.type === 'series' ? 'Show' : 'Movie', t.rating && `TMDB ${t.rating}`].filter(Boolean).join(' · ')}
       footerStart={
-        have ? 'In your library' : rel.isSuccess ? `${list.length} releases${dts ? ` · ${dts} DTS at the end` : ''}` : undefined
+        have ? 'In your library' : rel.isSuccess ? `${list.length - dts} releases${dts ? ` · ${dts} DTS at the end` : ''}` : undefined
       }
       footer={footer}
     >
@@ -344,7 +328,7 @@ function Search() {
                   {busy
                     ? 'Searching…'
                     : person
-                      ? `${person.name} · ${person.department} · newest first`
+                      ? `${person.name} · ${person.department === 'Directing' ? 'director' : 'actor'} · ${personCards.length} ${personCards.length === 1 ? 'row' : 'rows'}, newest first.${people.data?.strong && titleCard.length ? ` Titles named "${term}" are below.` : ''}`
                       : term.length >= 2 && titles.isSuccess && !titles.data?.length
                         ? 'Nothing found.'
                         : 'Type a title or a name. A name shows what they were in.'}
@@ -388,13 +372,17 @@ function Discover() {
         })}`;
   const list = useQuery({
     queryKey: ['discover', path],
-    queryFn: () => api<{ results: TmdbItem[] }>(path).then((r) => r.results.map((x) => fromTmdb(x, type === 'tv' ? 'series' : 'movie'))),
+    queryFn: () =>
+      api<{ results: TmdbItem[]; total_results?: number }>(path).then((r) => ({
+        items: r.results.map((x) => fromTmdb(x, type === 'tv' ? 'series' : 'movie')),
+        total: r.total_results ?? r.results.length,
+      })),
   });
   return (
     <>
       <LumenLayout
         crumbs={[{ label: 'Discover' }]}
-        meta="From TMDB"
+        meta={list.data ? `From TMDB · ${list.data.items.length} of ${list.data.total.toLocaleString()}` : 'From TMDB'}
         cards={[
           {
             id: 'filters',
@@ -430,7 +418,7 @@ function Discover() {
             ) : list.isPending ? (
               <p className="text-muted-foreground text-sm">Loading…</p>
             ) : (
-              <Grid items={list.data} onOpen={setOpen} />
+              <Grid items={list.data.items} onOpen={setOpen} />
             ),
           },
         ]}
@@ -442,7 +430,7 @@ function Discover() {
 
 /* ---------- Downloads ---------- */
 
-const stateLabel: Record<string, string> = { queued: 'Queued', importing: 'Importing', warning: 'Stalled', downloading: '' };
+const stateLabel: Record<string, string> = { queued: 'Queued', importing: 'Ready', warning: 'Stalled', downloading: '' };
 
 function left(t: string) {
   if (!t) return '–';
@@ -457,8 +445,20 @@ function useQueue() {
   return useQuery({
     queryKey: ['queue'],
     queryFn: () => api<{ queue: QueueItem[] }>('/radarr/queue').then((r) => r.queue),
-    refetchInterval: 20_000,
+    refetchOnWindowFocus: true,
   });
+}
+
+/** The server's event stream: it says when the download queue changed, so nothing here polls. */
+function useEvents() {
+  const qc = useQueryClient();
+  useEffect(() => {
+    const es = new EventSource('/events');
+    es.addEventListener('radarr.queue', () => qc.invalidateQueries({ queryKey: ['queue'] }));
+    es.addEventListener('trakt.rows', () => qc.invalidateQueries({ queryKey: ['overview'] }));
+    es.onopen = () => qc.invalidateQueries({ queryKey: ['queue'] }); // also after a server restart
+    return () => es.close();
+  }, [qc]);
 }
 
 function Downloads() {
@@ -466,7 +466,7 @@ function Downloads() {
   return (
     <LumenLayout
       crumbs={[{ label: 'Downloads' }]}
-      meta="From Radarr · refreshes every 20 s"
+      meta="Live from Radarr"
       cards={[
         {
           id: 'dl',
@@ -481,20 +481,22 @@ function Downloads() {
             <DetailsTable
               head={[
                 { label: 'Title', grow: true },
+                { label: 'Release', hideOnPhone: true },
                 { label: 'Progress' },
                 { label: 'Left', right: true },
-                { label: 'Client', hideOnPhone: true },
+                { label: 'Asked from', hideOnPhone: true },
               ]}
               rows={(q.data ?? []).map((d) => ({
                 key: String(d.id),
                 cells: [
                   <span key="t" className="truncate" title={d.release}>{d.year ? `${d.title} (${d.year})` : d.title}</span>,
-                  <div key="p" className="flex w-36 items-center gap-2">
+                  <span key="r" className="truncate" title={d.release}>{d.label || '–'}</span>,
+                  <div key="p" className="flex w-28 items-center gap-2 sm:w-36">
                     <Progress value={d.pct} className="h-1.5 flex-1" />
-                    <span className="w-16 truncate text-muted-foreground text-xs">{stateLabel[d.state] || `${d.pct}%`}</span>
+                    <span className="w-12 truncate text-muted-foreground text-xs sm:w-16">{stateLabel[d.state] || `${d.pct}%`}</span>
                   </div>,
                   <span key="l" className="num">{d.state === 'downloading' ? left(d.timeLeft) : '–'}</span>,
-                  d.client,
+                  d.askedBy || '–',
                 ],
               }))}
             />
@@ -581,7 +583,9 @@ function Usage() {
 /* ---------- frame ---------- */
 
 function Frame() {
+  useEvents();
   const q = useQueue();
+  const notes = useNotes();
   const active = q.data?.filter((d) => d.state !== 'importing').length ?? 0;
   return (
     <LumenShell
@@ -594,16 +598,34 @@ function Frame() {
             { title: 'Search', to: '/', icon: SearchIcon, exact: true },
             { title: 'Discover', to: '/ui/discover', icon: CompassIcon },
             { title: 'Downloads', to: '/ui/downloads', icon: DownloadIcon, badge: active || undefined },
+            { title: 'Overview', to: '/ui/overview', icon: LayoutDashboardIcon },
+            { title: 'Scrub pictures', to: '/ui/pictures', icon: ImagesIcon },
+            { title: 'TVs', to: '/ui/tvs', icon: TvIcon },
             { title: 'Usage', to: '/ui/usage', icon: GaugeIcon },
           ]}
         />
       }
       user={{ email: 'household', name: 'Household' }}
-      bar={q.data?.length ? { sync: { state: 'syncing', label: 'Downloads', done: q.data.filter((d) => d.state === 'importing').length, total: q.data.length } } : undefined}
+      settingsGroups={settingsGroups}
+      bar={{
+        sync: q.data?.length ? { state: 'syncing', label: 'Downloads', done: q.data.filter((d) => d.state === 'importing').length, total: q.data.length } : null,
+        messages: notes.map((n) => ({ text: `${n.title.replace(/\.$/, '')} · ${n.note.replace(/\.$/, '')}`, tone: 'warning' as const })),
+      }}
     >
+      <OpenSettingsOnStart />
       <Outlet />
     </LumenShell>
   );
+}
+
+/** #server-settings (or #settings-<section>) opens Settings when the page loads. */
+function OpenSettingsOnStart() {
+  const { openSettings } = useShell();
+  useEffect(() => {
+    const m = location.hash.match(/^#(?:server-)?settings(?:-(\w+))?$/);
+    if (m) setTimeout(() => openSettings(m[1] ?? 'integrations'), 300);
+  }, [openSettings]);
+  return null;
 }
 
 const root = createRootRoute({ component: Frame });
@@ -612,6 +634,9 @@ const routeTree = root.addChildren([
   createRoute({ getParentRoute: () => root, path: '/ui/discover', component: Discover }),
   createRoute({ getParentRoute: () => root, path: '/ui/downloads', component: Downloads }),
   createRoute({ getParentRoute: () => root, path: '/ui/usage', component: Usage }),
+  createRoute({ getParentRoute: () => root, path: '/ui/overview', component: Overview }),
+  createRoute({ getParentRoute: () => root, path: '/ui/pictures', component: Pictures }),
+  createRoute({ getParentRoute: () => root, path: '/ui/tvs', component: Tvs }),
 ]);
 const router = createRouter({ routeTree });
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } });

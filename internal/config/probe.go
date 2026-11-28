@@ -13,6 +13,7 @@ import (
 type Probe struct {
 	FFmpeg  string // path to ffmpeg, empty if none found
 	HWAccel string // "vaapi" or "none": what scrub will actually use
+	GPU     string // the VA-API driver's name, when vainfo can tell
 }
 
 var ffmpegCandidates = []string{"/usr/lib/jellyfin-ffmpeg/ffmpeg", "ffmpeg"}
@@ -50,7 +51,7 @@ func RunProbes(ctx context.Context, c Config, log *slog.Logger) Probe {
 
 	log.Info("probe", "ffmpeg", p.FFmpeg, "hwaccel", p.HWAccel)
 	if vainfo := vainfoNear(p.FFmpeg); vainfo != "" && p.HWAccel == "vaapi" {
-		logVainfo(ctx, log, vainfo, c.ScrubDevice)
+		p.GPU = logVainfo(ctx, log, vainfo, c.ScrubDevice)
 	}
 	return p
 }
@@ -92,17 +93,20 @@ func vainfoNear(ffmpeg string) string {
 	return ""
 }
 
-func logVainfo(ctx context.Context, log *slog.Logger, vainfo, device string) {
+func logVainfo(ctx context.Context, log *slog.Logger, vainfo, device string) string {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, vainfo, "--display", "drm", "--device", device).CombinedOutput()
 	if err != nil {
 		log.Info("vainfo failed", "err", err)
-		return
+		return ""
 	}
+	gpu := ""
 	for _, l := range strings.Split(string(out), "\n") {
-		if strings.Contains(l, "Driver version") {
+		if _, v, ok := strings.Cut(l, "Driver version:"); ok {
 			log.Info("vainfo", "driver", strings.TrimSpace(l))
+			gpu, _, _ = strings.Cut(strings.TrimSpace(v), " - ")
 		}
 	}
+	return gpu
 }

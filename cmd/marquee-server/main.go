@@ -18,14 +18,21 @@ import (
 	"github.com/bchoor/marquee-server/internal/meta"
 	"github.com/bchoor/marquee-server/internal/radarr"
 	"github.com/bchoor/marquee-server/internal/scrub"
+	"github.com/bchoor/marquee-server/internal/settings"
 	"github.com/bchoor/marquee-server/internal/trakt"
+	"github.com/bchoor/marquee-server/internal/tvs"
 	"github.com/bchoor/marquee-server/internal/usage"
 )
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	cfg, err := config.Load(os.Getenv)
+	dataDir := os.Getenv("SERVER_DATA")
+	if dataDir == "" {
+		dataDir = "/data"
+	}
+	st := settings.Open(dataDir, os.Getenv) // values set on the admin page win over the environment
+	cfg, err := config.Load(st.Getenv)
 	if err != nil {
 		log.Error("config", "err", err)
 		os.Exit(2)
@@ -84,6 +91,10 @@ func main() {
 			Trakt:   tr,
 			Radarr:  radarr.New(cfg.RadarrURL, cfg.RadarrKey, log),
 			Scrub:   scrubber,
+
+			Settings: st,
+			TVs:      tvs.Open(cfg.Data),
+			Grabs:    httpapi.OpenGrabs(cfg.Data),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
@@ -16,7 +17,9 @@ import (
 	"github.com/bchoor/marquee-server/internal/mediaserver"
 	"github.com/bchoor/marquee-server/internal/meta"
 	"github.com/bchoor/marquee-server/internal/radarr"
+	"github.com/bchoor/marquee-server/internal/settings"
 	"github.com/bchoor/marquee-server/internal/trakt"
+	"github.com/bchoor/marquee-server/internal/tvs"
 	"github.com/bchoor/marquee-server/internal/usage"
 )
 
@@ -39,6 +42,10 @@ type Scrubber interface {
 	ServeCancel(w http.ResponseWriter, r *http.Request, fileKey string)
 	// Settings reports what /server.json shows under "scrub".
 	Settings() ScrubSettings
+	// Jobs, Again and Clear serve the admin page's Scrub pictures.
+	Jobs() ScrubReport
+	Again(ctx context.Context, fileKey string) error
+	Clear() int
 }
 
 // ScrubSettings is the "scrub" object of /server.json.
@@ -62,6 +69,10 @@ type Options struct {
 	OMDB    *meta.OMDB
 	Trakt   *trakt.Trakt
 	Radarr  *radarr.Client
+
+	Settings *settings.Store // values set on the admin page
+	TVs      *tvs.Book
+	Grabs    *Grabs // who asked for each download
 }
 
 var fileKeyRE = regexp.MustCompile(`^(bt|fn|jf|em)-[A-Za-z0-9_-]{1,96}$`)
@@ -93,6 +104,7 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /radarr/releases", s.radarrReleases)
 	mux.HandleFunc("POST /radarr/grab", s.radarrGrab)
 	mux.HandleFunc("GET /radarr/queue", s.radarrQueue)
+	mux.HandleFunc("POST /radarr/webhook", s.radarrWebhook)
 	mux.HandleFunc("GET /{$}", s.uiFile)
 	mux.HandleFunc("GET /ui/{path...}", s.uiFile)
 	mux.HandleFunc("GET /assets/{path...}", s.uiFile)
@@ -104,15 +116,29 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("POST /trakt/watched", s.traktWatched)
 
 	mux.HandleFunc("GET /usage", s.usage)
+	mux.HandleFunc("GET /admin/overview", s.adminOverview)
+	mux.HandleFunc("GET /admin/scrub", s.adminScrub)
+	mux.HandleFunc("DELETE /admin/scrub", s.adminScrubClear)
+	mux.HandleFunc("POST /admin/scrub/{key}/again", s.adminScrubAgain)
+	mux.HandleFunc("GET /admin/tvs", s.adminTVs)
+	mux.HandleFunc("DELETE /admin/tvs/{name}", s.adminTVForget)
+	mux.HandleFunc("GET /admin/settings", s.adminSettings)
+	mux.HandleFunc("PUT /admin/settings/{id}", s.adminSave)
+	mux.HandleFunc("POST /admin/settings/{id}/test", s.adminTest)
 
-	return cors(s.auth(named(mux)))
+	return cors(s.auth(s.named(mux)))
 }
 
 // named puts the request's client name (X-Marquee-Client, else its address)
-// into the context, so third-party calls made for it are counted against it.
-func named(next http.Handler) http.Handler {
+// into the context, so third-party calls made for it are counted against it,
+// and notes a TV as seen.
+func (s *server) named(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(usage.WithClient(r.Context(), usage.Name(r))))
+		name := usage.Name(r)
+		if tvs.IsTV(r, name) {
+			s.TVs.Seen(r, name, usage.Address(r))
+		}
+		next.ServeHTTP(w, r.WithContext(usage.WithClient(r.Context(), name)))
 	})
 }
 
@@ -286,8 +312,8 @@ func cors(next http.Handler) http.Handler {
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("Access-Control-Expose-Headers", "Retry-After, X-Scrub-Final, X-Server-Error, X-Server-Cache, ETag")
 		if r.Method == http.MethodOptions {
-			h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Marquee-Client")
+			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Marquee-Client, X-Marquee-Version")
 			h.Set("Access-Control-Max-Age", "86400")
 			w.WriteHeader(http.StatusNoContent)
 			return

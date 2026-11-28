@@ -52,6 +52,8 @@ type Config struct {
 	ScrubQueue     int
 	ScrubMaxGB     int
 	ScrubAllow     []string
+	ScrubStreams   bool // make pictures for streams, not only library files
+	ScrubFine      bool // the every-SCRUB_INTERVAL_S set after the one-a-minute set
 
 	FFmpegPath string // empty = search the usual places
 }
@@ -130,6 +132,8 @@ func Load(getenv func(string) string) (Config, error) {
 		ScrubHostConns:    pos("SCRUB_HOST_CONNS", 4),
 		ScrubQueue:        pos("SCRUB_QUEUE", 20),
 		ScrubMaxGB:        num("SCRUB_MAX_GB", 0),
+		ScrubStreams:      flag("SCRUB_STREAMS", true),
+		ScrubFine:         flag("SCRUB_FINE", true),
 		FFmpegPath:        str("FFMPEG_PATH", ""),
 	}
 

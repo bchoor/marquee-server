@@ -679,3 +679,29 @@ func (l *Library) Has(ctx context.Context, imdb string) bool {
 	}
 	return false
 }
+
+// Counts are a server's film and show totals, for the admin page.
+type Counts struct {
+	Server string `json:"server"`
+	Movies int    `json:"movies"`
+	Shows  int    `json:"shows"`
+}
+
+// Counts asks each server for its totals; a server that does not answer is left out.
+func (l *Library) Counts(ctx context.Context) []Counts {
+	out := []Counts{}
+	if l == nil {
+		return out
+	}
+	for _, c := range l.clients {
+		var v struct {
+			MovieCount  int `json:"MovieCount"`
+			SeriesCount int `json:"SeriesCount"`
+		}
+		if err := c.getJSON(ctx, "/Items/Counts", c.userQ(url.Values{}), &v); err != nil {
+			continue
+		}
+		out = append(out, Counts{Server: kindName(c.kind), Movies: v.MovieCount, Shows: v.SeriesCount})
+	}
+	return out
+}
