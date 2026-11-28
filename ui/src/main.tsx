@@ -246,7 +246,13 @@ function TitleDrawer({ t, onClose }: { t: Title | null; onClose: () => void }) {
                 cells: [
                   <span key="n" className={`flex min-w-0 items-center gap-1.5 ${x.dts ? 'opacity-50' : ''}`} title={x.title}>
                     {x.best && <Badge className="h-5 px-1.5 text-[10px]">Best</Badge>}
-                    <span className="truncate">{[x.res ? `${x.res}p` : '', x.picture, x.kind, x.edition].filter(Boolean).join(' ')}</span>
+                    <span className="truncate">
+                      {[x.res ? `${x.res}p` : '', x.picture, x.kind, x.edition].filter(Boolean).join(' ')}
+                      {/* Audio and group columns hide on a phone, so name them here. */}
+                      <span className={`sm:hidden ${x.dts ? 'text-destructive' : 'text-muted-foreground'}`}>
+                        {[x.audio, x.group].filter(Boolean).map((v) => ` · ${v}`).join('')}
+                      </span>
+                    </span>
                   </span>,
                   <span key="a" className={x.dts ? 'text-destructive' : ''} title={x.dts ? "The soundbar can't play DTS" : undefined}>
                     {x.audio || '–'}
