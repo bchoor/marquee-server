@@ -310,4 +310,3 @@ func (c *Client) Queue(ctx context.Context) ([]QueueItem, error) {
 	}
 	return out, nil
 }
-
