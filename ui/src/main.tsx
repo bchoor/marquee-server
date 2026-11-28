@@ -145,6 +145,48 @@ const Grid = ({ items, onOpen }: { items: Title[]; onOpen: (t: Title) => void })
   </div>
 );
 
+/* ---------- release filter: the TV's Download filter (Type, Resolution, Picture, Sound) ---------- */
+
+// option lists, not objects: "2160" as an object key would sort ahead of "any"
+const FILTERS = {
+  type: { label: 'Type', options: [['any', 'Any'], ['usenet', 'Usenet'], ['torrent', 'Torrent']] },
+  res: { label: 'Resolution', options: [['any', 'Any'], ['2160', '4K'], ['1080', '1080p'], ['720', '720p']] },
+  pic: { label: 'Picture', options: [['any', 'Any'], ['dv', 'DV'], ['hdr', 'HDR'], ['sdr', 'SDR']] },
+  snd: { label: 'Sound', options: [['any', 'Any'], ['atmos', 'Atmos'], ['nodts', 'No DTS']] },
+} as const;
+type FilterKey = keyof typeof FILTERS;
+type Filter = Record<FilterKey, string>;
+const ANY: Filter = { type: 'any', res: 'any', pic: 'any', snd: 'any' };
+
+function matches(r: Release, f: Filter): boolean {
+  const type = f.type === 'any' || r.protocol.toLowerCase() === f.type;
+  const res =
+    f.res === 'any' ||
+    (f.res === '2160' ? r.res >= 2160 : f.res === '1080' ? r.res >= 1080 && r.res < 2160 : r.res >= 720 && r.res < 1080);
+  const pic =
+    f.pic === 'any' ||
+    (f.pic === 'dv' ? r.picture === 'DV' : f.pic === 'hdr' ? r.picture.startsWith('HDR') : r.picture === 'SDR' || !r.picture);
+  const snd = f.snd === 'any' || (f.snd === 'atmos' ? /atmos/i.test(r.audio) : !r.dts);
+  return type && res && pic && snd;
+}
+
+function ReleaseFilter({ value, onChange }: { value: Filter; onChange: (f: Filter) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pb-2">
+      {(Object.keys(FILTERS) as FilterKey[]).map((k) => (
+        <div key={k} className="flex items-center gap-1.5">
+          <span className="text-muted-foreground text-xs uppercase tracking-wide">{FILTERS[k].label}</span>
+          <ToggleGroup type="single" variant="outline" size="sm" value={value[k]} onValueChange={(v) => v && onChange({ ...value, [k]: v })}>
+            {FILTERS[k].options.map(([v, label]) => (
+              <ToggleGroupItem key={v} value={v}>{label}</ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /* ---------- title drawer: releases and Download ---------- */
 
 function TitleDrawer({ t, onClose }: { t: Title | null; onClose: () => void }) {
@@ -158,6 +200,8 @@ function TitleDrawer({ t, onClose }: { t: Title | null; onClose: () => void }) {
       api<{ movieId: number; hasFile: boolean; releases: Release[] }>(`/radarr/releases?tmdb=${t?.tmdb}`, { timeoutMs: 160_000 }),
   });
   const [pick, setPick] = useState<string>();
+  const [filter, setFilter] = useState<Filter>(ANY);
+  useEffect(() => setFilter(ANY), [t?.tmdb]);
   useEffect(() => setPick(rel.data?.releases.find((r) => r.best)?.guid ?? rel.data?.releases[0]?.guid), [rel.data]);
   const grab = useMutation({
     mutationFn: (r: Release) =>
@@ -170,9 +214,16 @@ function TitleDrawer({ t, onClose }: { t: Title | null; onClose: () => void }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['queue'] }),
   });
   useEffect(() => grab.reset(), [t?.tmdb]); // eslint-disable-line react-hooks/exhaustive-deps -- reset per title opened
-  if (!t) return null;
-  const list = rel.data?.releases ?? [];
+  const all = rel.data?.releases ?? [];
+  const list = all.filter((r) => matches(r, filter));
+  const filtered = list.length !== all.length;
   const chosen = list.find((r) => r.guid === pick);
+  // the filter hid the picked release: the best one it shows is picked instead, as on the TV
+  const fallback = list.find((r) => r.best)?.guid ?? list[0]?.guid;
+  useEffect(() => {
+    if (!chosen && fallback) setPick(fallback);
+  }, [chosen, fallback]);
+  if (!t) return null;
   const have = t.inLibrary || rel.data?.hasFile;
   const dts = list.filter((r) => r.dts).length;
 
@@ -195,7 +246,13 @@ function TitleDrawer({ t, onClose }: { t: Title | null; onClose: () => void }) {
       title={t.name}
       description={[t.year, t.type === 'series' ? 'Show' : 'Movie', t.rating && `TMDB ${t.rating}`].filter(Boolean).join(' · ')}
       footerStart={
-        have ? 'In your library' : rel.isSuccess ? `${list.length - dts} releases${dts ? ` · ${dts} DTS at the end` : ''}` : undefined
+        have
+          ? 'In your library'
+          : rel.isSuccess
+            ? filtered
+              ? `${list.length} of ${all.length} releases`
+              : `${list.length - dts} releases${dts ? ` · ${dts} DTS at the end` : ''}`
+            : undefined
       }
       footer={footer}
     >
@@ -216,7 +273,9 @@ function TitleDrawer({ t, onClose }: { t: Title | null; onClose: () => void }) {
         >
           {rel.isPending && <p className="py-3 text-muted-foreground text-sm">Asking every indexer. This can take up to a minute…</p>}
           {rel.isError && <p className="py-3 text-destructive text-sm">{(rel.error as Error).message}</p>}
-          {rel.isSuccess && list.length === 0 && <p className="py-3 text-muted-foreground text-sm">No releases found.</p>}
+          {all.length > 0 && <ReleaseFilter value={filter} onChange={setFilter} />}
+          {rel.isSuccess && all.length === 0 && <p className="py-3 text-muted-foreground text-sm">No releases found.</p>}
+          {all.length > 0 && list.length === 0 && <p className="py-3 text-muted-foreground text-sm">No releases match this filter.</p>}
           {list.length > 0 && (
             <DetailsTable
               head={[
