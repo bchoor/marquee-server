@@ -22,6 +22,7 @@ const (
 	idTrackEntry  = 0xAE
 	idTrackNumber = 0xD7
 	idTrackType   = 0x83
+	idCodecID     = 0x86
 	idVideo       = 0xE0
 	idPixelWidth  = 0xB0
 	idPixelHeight = 0xBA
@@ -159,7 +160,8 @@ type Index struct {
 	Video     uint64
 	Width     int
 	Height    int
-	HDR       bool // PQ or HLG transfer: needs a tone map
+	HDR       bool   // PQ or HLG transfer: needs a tone map
+	Codec     string // the video track's CodecID, "V_MPEGH/ISO/HEVC"
 	Cues      []Cue
 	DurationS float64
 }
@@ -267,6 +269,7 @@ func parseTracks(tr []byte, ix *Index) error {
 		}
 		var num, kind uint64
 		var w, h int
+		var codec string
 		hdr := false
 		fields, _ := children(tr, t.data, t.end)
 		for _, f := range fields {
@@ -275,6 +278,10 @@ func parseTracks(tr []byte, ix *Index) error {
 				num = uintOf(tr, f)
 			case idTrackType:
 				kind = uintOf(tr, f)
+			case idCodecID:
+				if f.end-f.data <= 64 {
+					codec = string(tr[f.data:f.end])
+				}
 			case idVideo:
 				vs, _ := children(tr, f.data, f.end)
 				for _, v := range vs {
@@ -297,7 +304,7 @@ func parseTracks(tr []byte, ix *Index) error {
 			}
 		}
 		if kind == 1 {
-			ix.Video, ix.Width, ix.Height, ix.HDR = num, w, h, hdr
+			ix.Video, ix.Width, ix.Height, ix.HDR, ix.Codec = num, w, h, hdr, codec
 			return nil
 		}
 	}

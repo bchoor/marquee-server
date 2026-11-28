@@ -85,4 +85,11 @@ go build ./... && go vet ./...
 docker build -t marquee-server .
 ```
 
-Licence: Apache-2.0 (`LICENSE`).
+## Licence
+
+marquee-server is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+
+- Anyone may use, copy, change and share it for any noncommercial purpose: personal use, hobby projects, study, research, and use by charities, schools and public bodies.
+- Commercial use is not allowed without a separate licence from the author.
+- Versions published before this change stay available under Apache-2.0.
+- Third-party parts keep their own licences: see [NOTICE.md](NOTICE.md).
