@@ -11,6 +11,9 @@ import (
 // -ldflags "-X github.com/bchoor/marquee-glue/internal/config.Version=...".
 var Version = "0.1.0"
 
+// tags arrive as vX.Y.Z; /glue.json reports X.Y.Z.
+func init() { Version = strings.TrimPrefix(Version, "v") }
+
 // Server holds the URL and credentials of one media server.
 type Server struct {
 	URL, APIKey, UserID, PublicURL string
@@ -67,6 +70,14 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		return n
 	}
+	pos := func(k string, def int) int {
+		n := num(k, def)
+		if n < 1 {
+			errs = append(errs, k+" must be at least 1")
+			return def
+		}
+		return n
+	}
 	flag := func(k string, def bool) bool {
 		v := strings.TrimSpace(getenv(k))
 		if v == "" {
@@ -103,9 +114,9 @@ func Load(getenv func(string) string) (Config, error) {
 		ScrubWidth:     num("SCRUB_WIDTH", 320),
 		ScrubHWAccel:   strings.ToLower(str("SCRUB_HWACCEL", "auto")),
 		ScrubDevice:    str("SCRUB_DEVICE", "/dev/dri/renderD128"),
-		ScrubJobs:      num("SCRUB_JOBS", 1),
-		ScrubHostConns: num("SCRUB_HOST_CONNS", 4),
-		ScrubQueue:     num("SCRUB_QUEUE", 20),
+		ScrubJobs:      pos("SCRUB_JOBS", 1),
+		ScrubHostConns: pos("SCRUB_HOST_CONNS", 4),
+		ScrubQueue:     pos("SCRUB_QUEUE", 20),
 		ScrubMaxGB:     num("SCRUB_MAX_GB", 0),
 		FFmpegPath:     str("FFMPEG_PATH", ""),
 	}
