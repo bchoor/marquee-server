@@ -63,6 +63,7 @@ type job struct {
 	err      error
 	lastAsk  time.Time // the last GET for this key
 	kept     bool      // asked for on the admin page: runs to the end with nobody watching
+	cpuOnly  bool      // the GPU could not decode this file; only its worker touches this
 }
 
 // New starts the engine: SCRUB_JOBS workers, and every unfinished job from before a restart queued again.
@@ -483,7 +484,13 @@ func (s *Service) decodeSet(ctx context.Context, j *job, ix *Index, cues []int, 
 	if err := writeThin(thin, ix, clusters); err != nil {
 		return 0, err
 	}
-	derr := s.dec.Decode(ctx, ix, thin, dec)
+	_, derr := s.dec.Decode(ctx, ix, thin, dec, !j.cpuOnly)
+	var fb *gpuFallback
+	if errors.As(derr, &fb) {
+		// the CPU made them; the rest of this file skips the GPU
+		s.log.Info("scrub on CPU", "key", j.key, "codec", fb.codec, "why", fb.err.Error())
+		j.cpuOnly, derr = true, nil
+	}
 	if ctx.Err() != nil {
 		return 0, ctx.Err()
 	}

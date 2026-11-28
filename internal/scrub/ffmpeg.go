@@ -30,12 +30,37 @@ func (d *Decoder) height(ix *Index) int {
 	return h
 }
 
-// Decode writes outDir/00001.jpg ... one per cluster of thin.
-func (d *Decoder) Decode(ctx context.Context, ix *Index, thin, outDir string) error {
+// Decode writes outDir/00001.jpg ... one per cluster of thin. When the GPU
+// cannot decode the file (a codec or profile VA-API lacks), it decodes the
+// same frames on the CPU instead; it reports which one did the work.
+func (d *Decoder) Decode(ctx context.Context, ix *Index, thin, outDir string, tryGPU bool) (gpu bool, err error) {
+	if d.VAAPI && tryGPU {
+		gerr := d.run(ctx, ix, thin, outDir, true)
+		if gerr == nil || ctx.Err() != nil {
+			return true, gerr
+		}
+		if cerr := d.run(ctx, ix, thin, outDir, false); cerr != nil {
+			return false, fmt.Errorf("GPU: %v; CPU: %w", gerr, cerr)
+		}
+		return false, &gpuFallback{codec: ix.Codec, err: gerr}
+	}
+	return false, d.run(ctx, ix, thin, outDir, false)
+}
+
+// gpuFallback is not a failure: the CPU made the pictures after the GPU could
+// not. It carries why, for the log.
+type gpuFallback struct {
+	codec string
+	err   error
+}
+
+func (g *gpuFallback) Error() string { return "GPU could not decode " + g.codec + ": " + g.err.Error() }
+
+func (d *Decoder) run(ctx context.Context, ix *Index, thin, outDir string, vaapi bool) error {
 	h := strconv.Itoa(d.height(ix))
 	w := strconv.Itoa(d.Width)
 	var args []string
-	if d.VAAPI {
+	if vaapi {
 		vf := "scale_vaapi=w=" + w + ":h=" + h + ":format=nv12"
 		if ix.HDR {
 			vf = "scale_vaapi=w=" + w + ":h=" + h + ":format=p010,tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709"

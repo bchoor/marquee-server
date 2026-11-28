@@ -83,6 +83,8 @@ export function useNotes() {
 
 const gpuName = (gpu: string, driver?: string) => (gpu === 'vaapi' ? [driver, 'VA-API'].filter(Boolean).join(' · ') : 'None: the CPU decodes');
 const setName = (s: number) => (s >= 60 ? 'One a minute' : `Every ${s} s`);
+// a stream makes the one-a-minute set first (about 35 s), then fills in the fine set
+const passes = (j: Job) => (j.library || j.intervalS >= 60 ? setName(j.intervalS) : `One a minute, then every ${j.intervalS} s`);
 const stateName: Record<string, string> = { done: 'Done', queued: 'Queued', running: 'Running', partial: 'Running', failed: 'Failed', conflict: 'File changed', paused: 'Stopped' };
 const jobTitle = (j: Job) => j.title || (j.library ? 'Library file' : 'Stream') + ` ${j.key.slice(3, 11)}`;
 
@@ -106,7 +108,7 @@ function JobsTable({ jobs, picked, onPick, max }: { jobs: Job[]; picked?: string
         cells: [
           <span key="t" className="truncate" title={j.title}>{jobTitle(j)}</span>,
           j.library ? 'Library' : 'Stream',
-          setName(j.intervalS),
+          passes(j),
           <div key="p" className="flex w-36 items-center gap-2">
             <Progress value={j.percent} className="h-1.5 flex-1" />
             <span className={`w-16 truncate text-xs ${j.state === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}>
@@ -154,7 +156,7 @@ export function Pictures() {
                     <FactList
                       facts={[
                         { label: 'Kind', value: j.library ? 'Library' : 'Stream' },
-                        { label: 'Pictures', value: `${setName(j.intervalS)}${j.count ? ` · ${j.count.toLocaleString()}` : ''}` },
+                        { label: 'Pictures', value: `${passes(j)}${j.count ? ` · ${j.count.toLocaleString()}` : ''}` },
                         { label: 'Source host', value: j.sourceHost || '–' },
                         { label: 'GPU', value: gpuName(q.data?.gpu ?? srv.data?.scrub?.hwaccel ?? 'none') },
                         { label: 'Took', value: j.tookS ? `${j.tookS} s` : j.state === 'done' ? (j.reusedFrom ? 'Reused another file' : '–') : '…' },
