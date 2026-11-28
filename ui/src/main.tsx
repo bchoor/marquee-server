@@ -1,0 +1,544 @@
+// marquee-server admin page: Search, Discover and Downloads first (Bikram,
+// 2026-11-28). Every answer comes from this server: person search and release
+// ranking live there once, shared with the TV app; this page only draws them.
+import {
+  DetailsTable,
+  DrawerSection,
+  LumenDrawer,
+  LumenLayout,
+  LumenShell,
+  NavGroup,
+  NoteLine,
+} from '@columenlabs/lumen-ui';
+import { Badge } from '@columenlabs/lumen-ui/ui/badge';
+import { Button } from '@columenlabs/lumen-ui/ui/button';
+import { Input } from '@columenlabs/lumen-ui/ui/input';
+import { Progress } from '@columenlabs/lumen-ui/ui/progress';
+import { ToggleGroup, ToggleGroupItem } from '@columenlabs/lumen-ui/ui/toggle-group';
+import { TooltipProvider } from '@columenlabs/lumen-ui/ui/tooltip';
+import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Outlet,
+  RouterProvider,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from '@tanstack/react-router';
+import { CompassIcon, DownloadIcon, FilmIcon, InfoIcon, SearchIcon } from 'lucide-react';
+import { StrictMode, useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import './app.css';
+
+/* ---------- api ---------- */
+
+class ApiError extends Error {}
+
+async function api<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), init?.timeoutMs ?? 15_000);
+  try {
+    const r = await fetch(path, { ...init, signal: ctl.signal });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new ApiError(body?.error ?? `The server answered ${r.status}`);
+    return body as T;
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    throw new ApiError(ctl.signal.aborted ? 'The server took too long' : 'Could not reach the server');
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+const IMG = 'https://image.tmdb.org/t/p/w342';
+
+type Title = {
+  tmdb: number;
+  type: 'movie' | 'series';
+  name: string;
+  year: string;
+  poster: string;
+  overview?: string;
+  rating?: string;
+  subtitle?: string;
+  inLibrary?: boolean;
+};
+
+type PeopleAnswer = {
+  strong: boolean;
+  people: { id: number; name: string; department: string; rows: { kind: string; title: string; items: Title[] }[] }[];
+};
+
+type TmdbItem = {
+  id: number;
+  media_type?: string;
+  title?: string;
+  name?: string;
+  release_date?: string;
+  first_air_date?: string;
+  poster_path?: string | null;
+  overview?: string;
+  vote_average?: number;
+};
+
+const fromTmdb = (x: TmdbItem, type?: 'movie' | 'series'): Title => ({
+  tmdb: x.id,
+  type: type ?? (x.media_type === 'tv' ? 'series' : 'movie'),
+  name: x.title ?? x.name ?? '',
+  year: (x.release_date ?? x.first_air_date ?? '').slice(0, 4),
+  poster: x.poster_path ? IMG + x.poster_path : '',
+  overview: x.overview,
+  rating: x.vote_average ? x.vote_average.toFixed(1) : undefined,
+});
+
+type Release = {
+  guid: string;
+  indexerId: number;
+  indexer: string;
+  protocol: string;
+  title: string;
+  sizeLabel: string;
+  res: number;
+  picture: string;
+  audio: string;
+  kind: string;
+  group: string;
+  edition?: string;
+  dts: boolean;
+  best: boolean;
+};
+
+type QueueItem = {
+  id: number;
+  movieId: number;
+  tmdb: number;
+  title: string;
+  year: number;
+  release: string;
+  pct: number;
+  timeLeft: string;
+  state: string;
+  client: string;
+};
+
+/* ---------- posters ---------- */
+
+function Poster({ t, onOpen, wide }: { t: Title; onOpen: (t: Title) => void; wide?: boolean }) {
+  const sub = t.subtitle || [t.year, t.type === 'series' ? 'Show' : 'Movie'].filter(Boolean).join(' · ');
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(t)}
+      className={`group flex shrink-0 flex-col gap-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${wide ? 'w-full' : 'w-28'}`}
+    >
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-md bg-muted ring-1 ring-border transition group-hover:ring-2 group-hover:ring-primary">
+        {t.poster ? (
+          <img src={t.poster} alt="" loading="lazy" className="size-full object-cover" />
+        ) : (
+          <span className="absolute inset-x-2 bottom-2 font-semibold text-xs leading-tight">{t.name}</span>
+        )}
+        {t.inLibrary && <Badge className="absolute top-1.5 right-1.5 h-5 px-1.5 text-[10px]">In library</Badge>}
+      </div>
+      <span className="truncate font-medium text-sm" title={t.name}>{t.name}</span>
+      <div className="flex min-w-0 items-center justify-between gap-1 text-xs">
+        <span className="truncate text-muted-foreground" title={sub}>{sub}</span>
+        {t.rating && <span className="num text-muted-foreground">{t.rating}</span>}
+      </div>
+    </button>
+  );
+}
+
+const Strip = ({ items, onOpen }: { items: Title[]; onOpen: (t: Title) => void }) => (
+  <div className="flex gap-3 overflow-x-auto pb-1">
+    {items.map((t) => <Poster key={`${t.type}-${t.tmdb}`} t={t} onOpen={onOpen} />)}
+  </div>
+);
+
+const Grid = ({ items, onOpen }: { items: Title[]; onOpen: (t: Title) => void }) => (
+  <div className="grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-4">
+    {items.map((t) => <Poster key={`${t.type}-${t.tmdb}`} t={t} onOpen={onOpen} wide />)}
+  </div>
+);
+
+/* ---------- title drawer: releases and Download ---------- */
+
+function TitleDrawer({ t, onClose }: { t: Title | null; onClose: () => void }) {
+  const isMovie = t?.type === 'movie';
+  const qc = useQueryClient();
+  const rel = useQuery({
+    queryKey: ['releases', t?.tmdb],
+    enabled: !!t && isMovie,
+    staleTime: 5 * 60_000,
+    queryFn: () =>
+      api<{ movieId: number; hasFile: boolean; releases: Release[] }>(`/radarr/releases?tmdb=${t?.tmdb}`, { timeoutMs: 160_000 }),
+  });
+  const [pick, setPick] = useState<string>();
+  useEffect(() => setPick(rel.data?.releases.find((r) => r.best)?.guid ?? rel.data?.releases[0]?.guid), [rel.data]);
+  const grab = useMutation({
+    mutationFn: (r: Release) =>
+      api('/radarr/grab', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ movieId: rel.data?.movieId, guid: r.guid, indexerId: r.indexerId }),
+        timeoutMs: 60_000,
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['queue'] }),
+  });
+  useEffect(() => grab.reset(), [t?.tmdb]); // eslint-disable-line react-hooks/exhaustive-deps -- reset per title opened
+  if (!t) return null;
+  const list = rel.data?.releases ?? [];
+  const chosen = list.find((r) => r.guid === pick);
+  const have = t.inLibrary || rel.data?.hasFile;
+  const dts = list.filter((r) => r.dts).length;
+
+  let footer = null;
+  if (isMovie && !have) {
+    footer = (
+      <Button size="sm" disabled={!chosen || grab.isPending || grab.isSuccess} onClick={() => chosen && grab.mutate(chosen)}>
+        <DownloadIcon />
+        {grab.isSuccess ? 'Sent to Radarr' : grab.isPending ? 'Sending…' : chosen ? `Download ${chosen.sizeLabel}` : 'Download'}
+      </Button>
+    );
+  }
+
+  return (
+    <LumenDrawer
+      open={!!t}
+      onClose={onClose}
+      dock="title"
+      defaultSize="46%"
+      title={t.name}
+      description={[t.year, t.type === 'series' ? 'Show' : 'Movie', t.rating && `TMDB ${t.rating}`].filter(Boolean).join(' · ')}
+      footerStart={
+        have ? 'In your library' : rel.isSuccess ? `${list.length} releases${dts ? ` · ${dts} DTS at the end` : ''}` : undefined
+      }
+      footer={footer}
+    >
+      <div className="flex gap-4">
+        {t.poster && <img src={t.poster} alt="" className="aspect-[2/3] w-24 shrink-0 rounded-md object-cover ring-1 ring-border" />}
+        <p className="min-w-0 text-muted-foreground text-sm leading-relaxed">{t.overview || 'No description.'}</p>
+      </div>
+      {!isMovie && <NoteLine icon={InfoIcon} title="Shows can't download yet." note="That needs Sonarr. Movies go through Radarr." />}
+      {grab.isError && <NoteLine icon={InfoIcon} title="Not sent." note={(grab.error as Error).message} />}
+      {grab.isSuccess && <NoteLine icon={DownloadIcon} title="Sent to Radarr." note="It shows under Downloads." />}
+      {isMovie && !have && (
+        <DrawerSection
+          icon={DownloadIcon}
+          title="Releases"
+          count={rel.isSuccess ? list.length : null}
+          defaultOpen
+          hint="Best first: resolution, then DV/HDR, then Atmos/TrueHD, then bigger. DTS last."
+        >
+          {rel.isPending && <p className="py-3 text-muted-foreground text-sm">Asking every indexer. This can take up to a minute…</p>}
+          {rel.isError && <p className="py-3 text-destructive text-sm">{(rel.error as Error).message}</p>}
+          {rel.isSuccess && list.length === 0 && <p className="py-3 text-muted-foreground text-sm">No releases found.</p>}
+          {list.length > 0 && (
+            <DetailsTable
+              head={[
+                { label: 'Release', grow: true },
+                { label: 'Audio', hideOnPhone: true },
+                { label: 'Group', hideOnPhone: true },
+                { label: 'Size', right: true },
+              ]}
+              selected={pick}
+              onSelect={setPick}
+              rows={list.map((x) => ({
+                key: x.guid,
+                cells: [
+                  <span key="n" className={`flex min-w-0 items-center gap-1.5 ${x.dts ? 'opacity-50' : ''}`} title={x.title}>
+                    {x.best && <Badge className="h-5 px-1.5 text-[10px]">Best</Badge>}
+                    <span className="truncate">{[x.res ? `${x.res}p` : '', x.picture, x.kind, x.edition].filter(Boolean).join(' ')}</span>
+                  </span>,
+                  <span key="a" className={x.dts ? 'text-destructive' : ''} title={x.dts ? "The soundbar can't play DTS" : undefined}>
+                    {x.audio || '–'}
+                  </span>,
+                  x.group || x.indexer,
+                  <span key="s" className="num">{x.sizeLabel}</span>,
+                ],
+              }))}
+            />
+          )}
+        </DrawerSection>
+      )}
+    </LumenDrawer>
+  );
+}
+
+function useTitle() {
+  const [open, setOpen] = useState<Title | null>(null);
+  return { open, setOpen };
+}
+
+/* ---------- Search ---------- */
+
+function useDebounced(v: string, ms = 350) {
+  const [d, setD] = useState(v);
+  useEffect(() => {
+    const t = setTimeout(() => setD(v), ms);
+    return () => clearTimeout(t);
+  }, [v, ms]);
+  return d;
+}
+
+function Search() {
+  const { open, setOpen } = useTitle();
+  const [q, setQ] = useState('');
+  const term = useDebounced(q.trim());
+  const people = useQuery({
+    queryKey: ['people', term],
+    enabled: term.length >= 2,
+    queryFn: () => api<PeopleAnswer>(`/search/people?q=${encodeURIComponent(term)}`),
+  });
+  const titles = useQuery({
+    queryKey: ['multi', term],
+    enabled: term.length >= 2,
+    queryFn: () =>
+      api<{ results: TmdbItem[] }>(`/tmdb/3/search/multi?query=${encodeURIComponent(term)}&include_adult=false`).then((r) =>
+        r.results.filter((x) => x.media_type === 'movie' || x.media_type === 'tv').map((x) => fromTmdb(x)),
+      ),
+  });
+  const person = people.data?.people[0];
+  const personCards = person
+    ? person.rows.filter((r) => r.items.length).map((r) => ({
+        id: `p-${r.kind}`,
+        title: `${r.title} · ${r.items.length}`,
+        children: <Strip items={r.items} onOpen={setOpen} />,
+      }))
+    : [];
+  const titleCard = titles.data?.length
+    ? [{ id: 'titles', title: `Titles · ${titles.data.length}`, children: <Grid items={titles.data} onOpen={setOpen} /> }]
+    : [];
+  const cards = people.data?.strong ? [...personCards, ...titleCard] : [...titleCard, ...personCards];
+  const busy = term.length >= 2 && (people.isFetching || titles.isFetching);
+  return (
+    <>
+      <LumenLayout
+        crumbs={[{ label: 'Search' }]}
+        meta="Same search as the TVs"
+        cards={[
+          {
+            id: 'box',
+            title: 'Search',
+            icon: SearchIcon,
+            children: (
+              <div className="flex flex-col gap-2">
+                <div className="relative">
+                  <SearchIcon className="-translate-y-1/2 absolute top-1/2 left-3 size-4 text-muted-foreground" />
+                  <Input
+                    id="q"
+                    autoFocus
+                    value={q}
+                    onChange={(e) => setQ(e.target.value)}
+                    className="h-11 pl-9 text-base"
+                    placeholder="A movie, a show or a person"
+                  />
+                </div>
+                <p className="text-muted-foreground text-xs">
+                  {busy
+                    ? 'Searching…'
+                    : person
+                      ? `${person.name} · ${person.department} · newest first`
+                      : term.length >= 2 && titles.isSuccess && !titles.data?.length
+                        ? 'Nothing found.'
+                        : 'Type a title or a name. A name shows what they were in.'}
+                </p>
+              </div>
+            ),
+          },
+          ...cards,
+        ]}
+      />
+      <TitleDrawer t={open} onClose={() => setOpen(null)} />
+    </>
+  );
+}
+
+/* ---------- Discover ---------- */
+
+const GENRES: Record<string, { movie: number; tv: number }> = {
+  'Sci-fi': { movie: 878, tv: 10765 },
+  Action: { movie: 28, tv: 10759 },
+  Thriller: { movie: 53, tv: 9648 },
+  Drama: { movie: 18, tv: 18 },
+  Comedy: { movie: 35, tv: 35 },
+  Horror: { movie: 27, tv: 9648 },
+  Animation: { movie: 16, tv: 16 },
+};
+
+function Discover() {
+  const { open, setOpen } = useTitle();
+  const [type, setType] = useState<'movie' | 'tv'>('movie');
+  const [sort, setSort] = useState('trending');
+  const [genre, setGenre] = useState<string | null>(null);
+  const path =
+    sort === 'trending' && !genre
+      ? `/tmdb/3/trending/${type}/week`
+      : `/tmdb/3/discover/${type}?${new URLSearchParams({
+          sort_by: sort === 'rated' ? 'vote_average.desc' : sort === 'new' ? (type === 'movie' ? 'primary_release_date.desc' : 'first_air_date.desc') : 'popularity.desc',
+          'vote_count.gte': sort === 'rated' ? '500' : sort === 'new' ? '50' : '0',
+          ...(sort === 'new' ? { [type === 'movie' ? 'primary_release_date.lte' : 'first_air_date.lte']: new Date().toISOString().slice(0, 10) } : {}),
+          ...(genre ? { with_genres: String(GENRES[genre][type]) } : {}),
+        })}`;
+  const list = useQuery({
+    queryKey: ['discover', path],
+    queryFn: () => api<{ results: TmdbItem[] }>(path).then((r) => r.results.map((x) => fromTmdb(x, type === 'tv' ? 'series' : 'movie'))),
+  });
+  return (
+    <>
+      <LumenLayout
+        crumbs={[{ label: 'Discover' }]}
+        meta="From TMDB"
+        cards={[
+          {
+            id: 'filters',
+            title: 'Filters',
+            icon: CompassIcon,
+            children: (
+              <div className="flex flex-wrap items-center gap-3">
+                <ToggleGroup type="single" variant="outline" size="sm" value={type} onValueChange={(v) => v && setType(v as 'movie' | 'tv')}>
+                  <ToggleGroupItem value="movie">Movies</ToggleGroupItem>
+                  <ToggleGroupItem value="tv">Shows</ToggleGroupItem>
+                </ToggleGroup>
+                <ToggleGroup type="single" variant="outline" size="sm" value={sort} onValueChange={(v) => v && setSort(v)}>
+                  <ToggleGroupItem value="trending">Trending</ToggleGroupItem>
+                  <ToggleGroupItem value="popular">Popular</ToggleGroupItem>
+                  <ToggleGroupItem value="new">Newest</ToggleGroupItem>
+                  <ToggleGroupItem value="rated">Top rated</ToggleGroupItem>
+                </ToggleGroup>
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.keys(GENRES).map((g) => (
+                    <button type="button" key={g} onClick={() => setGenre(genre === g ? null : g)}>
+                      <Badge variant={genre === g ? 'default' : 'outline'} className="cursor-pointer">{g}</Badge>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ),
+          },
+          {
+            id: 'grid',
+            title: [genre, sort === 'trending' && !genre ? 'Trending this week' : sort === 'rated' ? 'Top rated' : sort === 'new' ? 'Newest' : 'Popular'].filter(Boolean).join(' · '),
+            children: list.isError ? (
+              <p className="text-destructive text-sm">{(list.error as Error).message}</p>
+            ) : list.isPending ? (
+              <p className="text-muted-foreground text-sm">Loading…</p>
+            ) : (
+              <Grid items={list.data} onOpen={setOpen} />
+            ),
+          },
+        ]}
+      />
+      <TitleDrawer t={open} onClose={() => setOpen(null)} />
+    </>
+  );
+}
+
+/* ---------- Downloads ---------- */
+
+const stateLabel: Record<string, string> = { queued: 'Queued', importing: 'Importing', warning: 'Stalled', downloading: '' };
+
+function left(t: string) {
+  if (!t) return '–';
+  const days = t.includes('.') && t.indexOf('.') < t.indexOf(':') ? Number(t.split('.')[0]) : 0;
+  const [h, m] = t.replace(/^\d+\./, '').split(':').map(Number);
+  if (days) return `${days} d ${h} h`;
+  if (h) return `${h} h ${m} min`;
+  return `${Math.max(1, m || 0)} min`;
+}
+
+function useQueue() {
+  return useQuery({
+    queryKey: ['queue'],
+    queryFn: () => api<{ queue: QueueItem[] }>('/radarr/queue').then((r) => r.queue),
+    refetchInterval: 20_000,
+  });
+}
+
+function Downloads() {
+  const q = useQueue();
+  return (
+    <LumenLayout
+      crumbs={[{ label: 'Downloads' }]}
+      meta="From Radarr · refreshes every 20 s"
+      cards={[
+        {
+          id: 'dl',
+          title: 'Downloads',
+          icon: DownloadIcon,
+          kind: 'table',
+          children: q.isError ? (
+            <p className="p-4 text-destructive text-sm">{(q.error as Error).message}</p>
+          ) : q.data && q.data.length === 0 ? (
+            <p className="p-4 text-muted-foreground text-sm">Nothing downloading. Find a film under Search or Discover.</p>
+          ) : (
+            <DetailsTable
+              head={[
+                { label: 'Title', grow: true },
+                { label: 'Progress' },
+                { label: 'Left', right: true },
+                { label: 'Client', hideOnPhone: true },
+              ]}
+              rows={(q.data ?? []).map((d) => ({
+                key: String(d.id),
+                cells: [
+                  <span key="t" className="truncate" title={d.release}>{d.year ? `${d.title} (${d.year})` : d.title}</span>,
+                  <div key="p" className="flex w-36 items-center gap-2">
+                    <Progress value={d.pct} className="h-1.5 flex-1" />
+                    <span className="w-16 truncate text-muted-foreground text-xs">{stateLabel[d.state] || `${d.pct}%`}</span>
+                  </div>,
+                  <span key="l" className="num">{d.state === 'downloading' ? left(d.timeLeft) : '–'}</span>,
+                  d.client,
+                ],
+              }))}
+            />
+          ),
+        },
+      ]}
+    />
+  );
+}
+
+/* ---------- frame ---------- */
+
+function Frame() {
+  const q = useQueue();
+  const active = q.data?.filter((d) => d.state !== 'importing').length ?? 0;
+  return (
+    <LumenShell
+      app="marquee-server"
+      appLabel="Marquee Server"
+      brand={<span className="flex items-center gap-2 px-2 font-semibold"><FilmIcon className="size-4" />Marquee Server</span>}
+      nav={
+        <NavGroup
+          items={[
+            { title: 'Search', to: '/', icon: SearchIcon, exact: true },
+            { title: 'Discover', to: '/ui/discover', icon: CompassIcon },
+            { title: 'Downloads', to: '/ui/downloads', icon: DownloadIcon, badge: active || undefined },
+          ]}
+        />
+      }
+      user={{ email: 'household', name: 'Household' }}
+      bar={q.data?.length ? { sync: { state: 'syncing', label: 'Downloads', done: q.data.filter((d) => d.state === 'importing').length, total: q.data.length } } : undefined}
+    >
+      <Outlet />
+    </LumenShell>
+  );
+}
+
+const root = createRootRoute({ component: Frame });
+const routeTree = root.addChildren([
+  createRoute({ getParentRoute: () => root, path: '/', component: Search }),
+  createRoute({ getParentRoute: () => root, path: '/ui/discover', component: Discover }),
+  createRoute({ getParentRoute: () => root, path: '/ui/downloads', component: Downloads }),
+]);
+const router = createRouter({ routeTree });
+const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } });
+
+createRoot(document.getElementById('root') as HTMLElement).render(
+  <StrictMode>
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <RouterProvider router={router} />
+      </TooltipProvider>
+    </QueryClientProvider>
+  </StrictMode>,
+);

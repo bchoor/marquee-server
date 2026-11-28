@@ -15,6 +15,7 @@ import (
 	"github.com/bchoor/marquee-server/internal/httpapi"
 	"github.com/bchoor/marquee-server/internal/mediaserver"
 	"github.com/bchoor/marquee-server/internal/meta"
+	"github.com/bchoor/marquee-server/internal/radarr"
 	"github.com/bchoor/marquee-server/internal/scrub"
 	"github.com/bchoor/marquee-server/internal/trakt"
 )
@@ -74,6 +75,7 @@ func main() {
 			TMDB:    tmdb,
 			OMDB:    omdb,
 			Trakt:   tr,
+			Radarr:  radarr.New(cfg.RadarrURL, cfg.RadarrKey, log),
 			Scrub:   scrubber,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
