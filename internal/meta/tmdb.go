@@ -3,6 +3,7 @@ package meta
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -271,4 +272,27 @@ func (t *TMDB) origin(ctx context.Context, path string, q url.Values) (cached, e
 		ct = "application/json;charset=utf-8"
 	}
 	return cached{Status: resp.StatusCode, Type: ct, Body: b}, nil
+}
+
+// Get is Serve for the server's own use: the cached answer's body when fresh,
+// else one origin call (kept when it is a 200).
+func (t *TMDB) Get(ctx context.Context, path string, q url.Values) ([]byte, error) {
+	if t == nil {
+		return nil, errors.New("tmdb not configured")
+	}
+	key := path + "?" + q.Encode()
+	if e, fresh, _ := t.cache.get(key); fresh {
+		usage.Default().Add(ctx, "TMDB", usage.Cached)
+		return e.Body, nil
+	}
+	e, err := t.fetch(ctx, path, q)
+	if err != nil {
+		return nil, err
+	}
+	if e.Status != http.StatusOK {
+		return nil, fmt.Errorf("tmdb answered %d", e.Status)
+	}
+	e.Expires = time.Now().Add(ttl(path))
+	t.cache.set(key, e)
+	return e.Body, nil
 }

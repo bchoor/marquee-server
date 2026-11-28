@@ -49,12 +49,71 @@ type ScrubReport struct {
 	Jobs    []ScrubJob `json:"jobs"`
 }
 
-func (s *server) adminScrub(w http.ResponseWriter, _ *http.Request) {
+func (s *server) adminScrub(w http.ResponseWriter, r *http.Request) {
 	if s.Scrub == nil {
 		writeJSON(w, http.StatusOK, "no-store", ScrubReport{Jobs: []ScrubJob{}, GPU: s.Probe.HWAccel})
 		return
 	}
-	writeJSON(w, http.StatusOK, "no-store", s.Scrub.Jobs())
+	rep := s.Scrub.Jobs()
+	ctx, cancel := context.WithTimeout(usage.WithClient(r.Context(), "Admin page"), 8*time.Second)
+	defer cancel()
+	for i := range rep.Jobs {
+		rep.Jobs[i].Title = s.titleName(ctx, rep.Jobs[i].Title)
+	}
+	writeJSON(w, http.StatusOK, "no-store", rep)
+}
+
+var (
+	namesMu sync.Mutex
+	names   = map[string]string{}
+	imdbRE  = regexp.MustCompile(`^(tt\d{5,10})(?::(\d+):(\d+))?$`)
+)
+
+// titleName turns the IMDb id a TV gives as a file's title ("tt0944947:1:2")
+// into a name ("Game of Thrones S1E2"), through TMDB's cached find.
+func (s *server) titleName(ctx context.Context, id string) string {
+	m := imdbRE.FindStringSubmatch(id)
+	if m == nil || s.TMDB == nil || ctx.Err() != nil {
+		return id
+	}
+	namesMu.Lock()
+	n, ok := names[id]
+	namesMu.Unlock()
+	if ok {
+		return n
+	}
+	b, err := s.TMDB.Get(ctx, "find/"+m[1], url.Values{"external_source": {"imdb_id"}})
+	if err != nil {
+		return id
+	}
+	var f struct {
+		Movies []struct {
+			Title       string
+			ReleaseDate string `json:"release_date"`
+		} `json:"movie_results"`
+		Shows []struct{ Name string } `json:"tv_results"`
+	}
+	if json.Unmarshal(b, &f) != nil {
+		return id
+	}
+	switch {
+	case len(f.Movies) > 0:
+		n = f.Movies[0].Title
+		if y := f.Movies[0].ReleaseDate; len(y) >= 4 {
+			n += " (" + y[:4] + ")"
+		}
+	case len(f.Shows) > 0:
+		n = f.Shows[0].Name
+		if m[2] != "" {
+			n += " S" + m[2] + "E" + m[3]
+		}
+	default:
+		return id
+	}
+	namesMu.Lock()
+	names[id] = n
+	namesMu.Unlock()
+	return n
 }
 
 func (s *server) adminScrubAgain(w http.ResponseWriter, r *http.Request) {
@@ -403,7 +462,7 @@ func testJellyfin(ctx context.Context, v func(string) string) (bool, string) {
 		return false, "No API key"
 	}
 	var n struct{ MovieCount, SeriesCount int }
-	code, err := call(ctx, "", http.MethodGet, b+"/Items/Counts", map[string]string{"X-Emby-Token": key}, &n)
+	code, err := call(ctx, "", http.MethodGet, b+"/Items/Counts", map[string]string{"Authorization": `MediaBrowser Token="` + key + `"`}, &n)
 	if err != nil {
 		return false, err.Error()
 	}
