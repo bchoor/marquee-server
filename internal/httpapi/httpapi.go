@@ -1,0 +1,223 @@
+// Package httpapi is the HTTP surface: router, auth, CORS and the plain
+// routes (/healthz, /glue.json, /manifest.json).
+package httpapi
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"strings"
+
+	"github.com/bchoor/marquee-glue/internal/config"
+)
+
+// Scrubber is the seam between this package and internal/scrub.
+//
+// Step 1 only registers the /scrub routes. The scrub engine (step 3) provides
+// a type implementing this interface and main.go passes it in Options.Scrub.
+// While Options.Scrub is nil the /scrub routes answer 404 and /glue.json
+// reports scrub as false. httpapi validates fileKey (see fileKeyRE) before
+// calling; the implementation owns status codes, headers and bodies for
+// section 3.6 of the spec, and must never log the ?url= query value.
+type Scrubber interface {
+	// ServeBIF handles GET /scrub/{fileKey}.bif: it starts or joins the job and
+	// answers 200 (BIF), 202, 404, 409, 429 or 502.
+	ServeBIF(w http.ResponseWriter, r *http.Request, fileKey string)
+	// ServeStatus handles GET /scrub/{fileKey}.json: job status, never starts a job.
+	ServeStatus(w http.ResponseWriter, r *http.Request, fileKey string)
+	// Settings reports what /glue.json shows under "scrub".
+	Settings() ScrubSettings
+}
+
+// ScrubSettings is the "scrub" object of /glue.json.
+type ScrubSettings struct {
+	IntervalS int    `json:"intervalS"`
+	Width     int    `json:"width"`
+	HWAccel   string `json:"hwaccel"`
+}
+
+// Options wires the server.
+type Options struct {
+	Config config.Config
+	Probe  config.Probe
+	Log    *slog.Logger
+	Scrub  Scrubber // nil until step 3
+}
+
+var fileKeyRE = regexp.MustCompile(`^(bt|fn|jf|em)-[A-Za-z0-9_-]{1,96}$`)
+
+type server struct {
+	Options
+}
+
+// New returns the complete handler: CORS, then auth, then the routes.
+func New(o Options) http.Handler {
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	s := &server{o}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /glue.json", s.glue)
+	mux.HandleFunc("GET /manifest.json", s.manifest)
+	mux.HandleFunc("GET /scrub/{name}", s.scrub)
+
+	return cors(s.auth(mux))
+}
+
+func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte("ok"))
+}
+
+func (s *server) mediaServerConfigured() bool {
+	return s.Config.Jellyfin.Configured() || s.Config.Emby.Configured()
+}
+
+// glue serves the capability document. A feature is true only when it is both
+// configured and implemented in this build; "configured" shows what the
+// environment holds, so a gap between the two is visible while later steps land.
+func (s *server) glue(w http.ResponseWriter, _ *http.Request) {
+	c := s.Config
+	scrubOn := c.ScrubEnabled && s.Scrub != nil
+
+	doc := map[string]any{
+		"name":    "marquee-glue",
+		"version": config.Version,
+		"api":     1,
+		"features": map[string]bool{
+			"scrub":    scrubOn,
+			"jellyfin": false, // step 5
+			"emby":     false, // step 5
+			"tmdb":     false, // step 6
+			"omdb":     false, // step 6
+			"radarr":   false, // v0.2
+		},
+		"configured": map[string]bool{
+			"jellyfin": c.Jellyfin.Configured(),
+			"emby":     c.Emby.Configured(),
+			"tmdb":     c.TMDBToken != "",
+			"omdb":     c.OMDBKey != "",
+		},
+	}
+	if scrubOn {
+		doc["scrub"] = s.Scrub.Settings()
+	} else {
+		doc["scrub"] = ScrubSettings{IntervalS: c.ScrubIntervalS, Width: c.ScrubWidth, HWAccel: s.Probe.HWAccel}
+	}
+	writeJSON(w, http.StatusOK, "public, max-age=60", doc)
+}
+
+// manifest is a stub: no resources until step 5. With no media server
+// configured it answers 404, as the spec says.
+func (s *server) manifest(w http.ResponseWriter, _ *http.Request) {
+	if !s.mediaServerConfigured() {
+		writeJSON(w, http.StatusNotFound, "no-store", map[string]string{"error": "no media server configured"})
+		return
+	}
+	writeJSON(w, http.StatusOK, "public, max-age=300", map[string]any{
+		"id":          "dev.marquee.glue",
+		"name":        "Marquee Glue",
+		"version":     config.Version,
+		"description": "Your own library and helpers for Marquee",
+		"resources":   []any{},
+		"types":       []string{"movie", "series"},
+		"catalogs":    []any{},
+	})
+}
+
+func (s *server) scrub(w http.ResponseWriter, r *http.Request) {
+	if s.Scrub == nil || !s.Config.ScrubEnabled {
+		http.NotFound(w, r)
+		return
+	}
+	name := r.PathValue("name")
+	var key string
+	var bif bool
+	switch {
+	case strings.HasSuffix(name, ".bif"):
+		key, bif = strings.TrimSuffix(name, ".bif"), true
+	case strings.HasSuffix(name, ".json"):
+		key = strings.TrimSuffix(name, ".json")
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if !fileKeyRE.MatchString(key) {
+		writeJSON(w, http.StatusBadRequest, "no-store", map[string]string{"error": "bad fileKey"})
+		return
+	}
+	if bif {
+		s.Scrub.ServeBIF(w, r, key)
+	} else {
+		s.Scrub.ServeStatus(w, r, key)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, cache string, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", cache)
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// cors adds the permissive header the Stremio protocol requires to every
+// response and answers preflights before auth runs.
+func cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Access-Control-Allow-Origin", "*")
+		h.Set("Access-Control-Expose-Headers", "Retry-After, X-Scrub-Final, X-Glue-Error, X-Glue-Cache, ETag")
+		if r.Method == http.MethodOptions {
+			h.Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			h.Set("Access-Control-Max-Age", "86400")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// auth enforces GLUE_TOKEN: "Authorization: Bearer <t>" or a "/k/<t>/" path
+// prefix, which is stripped before routing. /healthz is always open.
+func (s *server) auth(next http.Handler) http.Handler {
+	token := s.Config.Token
+	if token == "" {
+		return next
+	}
+	ok := func(got string) bool {
+		return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if rest, found := strings.CutPrefix(r.URL.Path, "/k/"); found {
+			t, path, _ := strings.Cut(rest, "/")
+			if !ok(t) {
+				unauthorized(w)
+				return
+			}
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = "/" + path
+			r2.URL.RawPath = ""
+			next.ServeHTTP(w, r2)
+			return
+		}
+		if b, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); found && ok(b) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		unauthorized(w)
+	})
+}
+
+func unauthorized(w http.ResponseWriter) {
+	writeJSON(w, http.StatusUnauthorized, "no-store", map[string]string{"error": "token"})
+}
