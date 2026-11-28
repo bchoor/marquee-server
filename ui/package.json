@@ -1,7 +1,7 @@
 {
   "name": "marquee-server-ui",
   "private": true,
-  "license": "Apache-2.0",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": { "build": "vite build" },
   "dependencies": {
