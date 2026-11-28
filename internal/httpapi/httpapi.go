@@ -11,6 +11,9 @@ import (
 	"strings"
 
 	"github.com/bchoor/marquee-glue/internal/config"
+	"github.com/bchoor/marquee-glue/internal/mediaserver"
+	"github.com/bchoor/marquee-glue/internal/meta"
+	"github.com/bchoor/marquee-glue/internal/stremio"
 )
 
 // Scrubber is the seam between this package and internal/scrub.
@@ -44,6 +47,12 @@ type Options struct {
 	Probe  config.Probe
 	Log    *slog.Logger
 	Scrub  Scrubber // nil until step 3
+
+	// Each of these is nil when its integration is not configured; its routes
+	// then answer 404 and /glue.json reports the feature as false.
+	Library *mediaserver.Library // Jellyfin and/or Emby
+	TMDB    *meta.TMDB
+	OMDB    *meta.OMDB
 }
 
 var fileKeyRE = regexp.MustCompile(`^(bt|fn|jf|em)-[A-Za-z0-9_-]{1,96}$`)
@@ -64,6 +73,9 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /glue.json", s.glue)
 	mux.HandleFunc("GET /manifest.json", s.manifest)
 	mux.HandleFunc("GET /scrub/{name}", s.scrub)
+	mux.HandleFunc("GET /stream/{type}/{id}", s.stream)
+	mux.HandleFunc("GET /tmdb/3/{path...}", s.tmdb)
+	mux.HandleFunc("GET /omdb/{name}", s.omdb)
 
 	return cors(s.auth(mux))
 }
@@ -74,8 +86,8 @@ func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok"))
 }
 
-func (s *server) mediaServerConfigured() bool {
-	return s.Config.Jellyfin.Configured() || s.Config.Emby.Configured()
+func (s *server) notConfigured(w http.ResponseWriter, what string) {
+	writeJSON(w, http.StatusNotFound, "no-store", map[string]string{"error": what + " not configured"})
 }
 
 // glue serves the capability document. A feature is true only when it is both
@@ -91,10 +103,10 @@ func (s *server) glue(w http.ResponseWriter, _ *http.Request) {
 		"api":     1,
 		"features": map[string]bool{
 			"scrub":    scrubOn,
-			"jellyfin": false, // step 5
-			"emby":     false, // step 5
-			"tmdb":     false, // step 6
-			"omdb":     false, // step 6
+			"jellyfin": s.Library.Up(mediaserver.Jellyfin),
+			"emby":     s.Library.Up(mediaserver.Emby),
+			"tmdb":     s.TMDB.Up(),
+			"omdb":     s.OMDB != nil,
 			"radarr":   false, // v0.2
 		},
 		"configured": map[string]bool{
@@ -112,22 +124,40 @@ func (s *server) glue(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, "public, max-age=60", doc)
 }
 
-// manifest is a stub: no resources until step 5. With no media server
-// configured it answers 404, as the spec says.
-func (s *server) manifest(w http.ResponseWriter, _ *http.Request) {
-	if !s.mediaServerConfigured() {
-		writeJSON(w, http.StatusNotFound, "no-store", map[string]string{"error": "no media server configured"})
+// manifest answers only when a media server is configured (spec 3.4).
+func (s *server) manifest(w http.ResponseWriter, r *http.Request) {
+	if s.Library == nil {
+		s.notConfigured(w, "media server")
 		return
 	}
-	writeJSON(w, http.StatusOK, "public, max-age=300", map[string]any{
-		"id":          "dev.marquee.glue",
-		"name":        "Marquee Glue",
-		"version":     config.Version,
-		"description": "Your own library and helpers for Marquee",
-		"resources":   []any{},
-		"types":       []string{"movie", "series"},
-		"catalogs":    []any{},
-	})
+	(&stremio.Handler{Lib: s.Library}).Manifest(w, r)
+}
+
+func (s *server) stream(w http.ResponseWriter, r *http.Request) {
+	if s.Library == nil {
+		s.notConfigured(w, "media server")
+		return
+	}
+	(&stremio.Handler{Lib: s.Library}).Stream(w, r)
+}
+
+func (s *server) tmdb(w http.ResponseWriter, r *http.Request) {
+	if s.TMDB == nil {
+		s.notConfigured(w, "tmdb")
+		return
+	}
+	s.TMDB.Serve(w, r, r.PathValue("path"))
+}
+
+// omdb answers 404 with the same body as the other routes when OMDB_KEY is
+// unset; /glue.json then reports omdb:false.
+func (s *server) omdb(w http.ResponseWriter, r *http.Request) {
+	id, ok := strings.CutSuffix(r.PathValue("name"), ".json")
+	if s.OMDB == nil || !ok {
+		s.notConfigured(w, "omdb")
+		return
+	}
+	s.OMDB.Serve(w, r, id)
 }
 
 func (s *server) scrub(w http.ResponseWriter, r *http.Request) {

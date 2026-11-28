@@ -13,6 +13,8 @@ import (
 
 	"github.com/bchoor/marquee-glue/internal/config"
 	"github.com/bchoor/marquee-glue/internal/httpapi"
+	"github.com/bchoor/marquee-glue/internal/mediaserver"
+	"github.com/bchoor/marquee-glue/internal/meta"
 )
 
 func main() {
@@ -32,12 +34,28 @@ func main() {
 
 	probe := config.RunProbes(ctx, cfg, log)
 
+	lib := mediaserver.New(cfg, log)
+	tmdb := meta.NewTMDB(cfg.TMDBToken, cfg.Data, log)
+	omdb := meta.NewOMDB(cfg.OMDBKey, cfg.OMDBDailyStop, cfg.Data, log)
+	// Start-up probes run beside the server so a slow or dead upstream never
+	// delays listening; /glue.json reports each feature as it answers.
+	if lib != nil {
+		go lib.Probe(ctx)
+	}
+	if tmdb != nil {
+		go tmdb.Probe(ctx)
+	}
+
 	srv := &http.Server{
 		Addr: cfg.Listen,
 		Handler: httpapi.New(httpapi.Options{
 			Config: cfg,
 			Probe:  probe,
 			Log:    log,
+
+			Library: lib,
+			TMDB:    tmdb,
+			OMDB:    omdb,
 			// Scrub is nil until step 3 wires internal/scrub in here.
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
