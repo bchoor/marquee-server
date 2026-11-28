@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/bchoor/marquee-server/internal/usage"
 )
 
 const (
@@ -147,6 +149,7 @@ func (o *OMDB) Serve(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	if e, fresh, _ := o.cache.get(id); fresh {
+		usage.Default().Add(r.Context(), "OMDb", usage.Cached)
 		if e.Status == http.StatusOK {
 			o.write(w, e.Body, "hit")
 		} else {
@@ -211,9 +214,19 @@ func (o *OMDB) resolve(ctx context.Context, id string) (result, bool) {
 func (o *OMDB) fetch(ctx context.Context, id string) result {
 	ok, day := o.spend()
 	if !ok {
+		usage.Default().Add(ctx, "OMDb", usage.Refused)
 		return result{status: http.StatusTooManyRequests, budget: true}
 	}
 	s, status, err := o.lookup(ctx, id)
+	switch {
+	case err != nil:
+		usage.Default().Add(ctx, "OMDb", usage.Failed)
+	case status == http.StatusTooManyRequests:
+		usage.Default().Add(ctx, "OMDb", usage.Refused)
+		usage.Default().Backoff("OMDb", time.Now().Add(time.Duration(secsToMidnight())*time.Second))
+	default:
+		usage.Default().Add(ctx, "OMDb", usage.Upstream)
+	}
 	switch {
 	case err != nil:
 		o.refund(day)

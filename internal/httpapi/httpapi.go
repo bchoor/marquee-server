@@ -16,6 +16,7 @@ import (
 	"github.com/bchoor/marquee-server/internal/meta"
 	"github.com/bchoor/marquee-server/internal/radarr"
 	"github.com/bchoor/marquee-server/internal/trakt"
+	"github.com/bchoor/marquee-server/internal/usage"
 )
 
 // Scrubber is the seam between this package and internal/scrub.
@@ -99,7 +100,22 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("POST /trakt/watchlist", s.traktWatchlist)
 	mux.HandleFunc("POST /trakt/watched", s.traktWatched)
 
-	return cors(s.auth(mux))
+	mux.HandleFunc("GET /usage", s.usage)
+
+	return cors(s.auth(named(mux)))
+}
+
+// named puts the request's client name (X-Marquee-Client, else its address)
+// into the context, so third-party calls made for it are counted against it.
+func named(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(usage.WithClient(r.Context(), usage.Name(r))))
+	})
+}
+
+// usage serves today's and yesterday's third-party call counts.
+func (s *server) usage(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, "no-store", usage.Default().Report())
 }
 
 func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
@@ -243,7 +259,7 @@ func cors(next http.Handler) http.Handler {
 		h.Set("Access-Control-Expose-Headers", "Retry-After, X-Scrub-Final, X-Server-Error, X-Server-Cache, ETag")
 		if r.Method == http.MethodOptions {
 			h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Marquee-Client")
 			h.Set("Access-Control-Max-Age", "86400")
 			w.WriteHeader(http.StatusNoContent)
 			return

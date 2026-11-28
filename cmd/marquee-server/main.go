@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/bchoor/marquee-server/internal/radarr"
 	"github.com/bchoor/marquee-server/internal/scrub"
 	"github.com/bchoor/marquee-server/internal/trakt"
+	"github.com/bchoor/marquee-server/internal/usage"
 )
 
 func main() {
@@ -37,6 +39,11 @@ func main() {
 
 	probe := config.RunProbes(ctx, cfg, log)
 
+	usage.Open(cfg.Data, map[string]usage.Limit{
+		"TMDB":  {Note: "No daily cap. TMDB refuses bursts (429); the server then waits out Retry-After and serves its cache."},
+		"OMDb":  {Daily: 1000, Note: fmt.Sprintf("Free key: 1,000 a day. The server stops itself at %d.", cfg.OMDBDailyStop)},
+		"Trakt": {Note: "Refuses bursts (429); the server then waits out Retry-After. It checks for changes once a minute."},
+	}, log)
 	lib := mediaserver.New(cfg, log)
 	tmdb := meta.NewTMDB(cfg.TMDBToken, cfg.Data, log)
 	tr := trakt.New(cfg.TraktClientID, cfg.TraktClientSecret, cfg.Data, config.Version, log)

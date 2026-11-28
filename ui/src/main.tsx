@@ -24,7 +24,7 @@ import {
   createRoute,
   createRouter,
 } from '@tanstack/react-router';
-import { CompassIcon, DownloadIcon, FilmIcon, InfoIcon, SearchIcon } from 'lucide-react';
+import { CompassIcon, DownloadIcon, FilmIcon, GaugeIcon, InfoIcon, SearchIcon } from 'lucide-react';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './app.css';
@@ -37,7 +37,9 @@ async function api<T>(path: string, init?: RequestInit & { timeoutMs?: number })
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), init?.timeoutMs ?? 15_000);
   try {
-    const r = await fetch(path, { ...init, signal: ctl.signal });
+    const headers = new Headers(init?.headers);
+    headers.set('X-Marquee-Client', 'Admin page'); // the server counts third-party calls per client
+    const r = await fetch(path, { ...init, headers, signal: ctl.signal });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new ApiError(body?.error ?? `The server answered ${r.status}`);
     return body as T;
@@ -503,6 +505,79 @@ function Downloads() {
   );
 }
 
+/* ---------- Usage ---------- */
+
+type Counts = { upstream: number; cached: number; refused: number; failed: number };
+type ServiceUsage = {
+  name: string;
+  limit: { daily?: number; note: string };
+  today: Counts;
+  yesterday: Counts;
+  clients: (Counts & { name: string })[] | null;
+  refusingUntil?: string;
+};
+
+const n = (v: number) => v.toLocaleString();
+
+function Usage() {
+  const q = useQuery({
+    queryKey: ['usage'],
+    queryFn: () => api<{ day: string; services: ServiceUsage[] }>('/usage'),
+    refetchOnWindowFocus: true,
+  });
+  const services = q.data?.services ?? [];
+  return (
+    <LumenLayout
+      crumbs={[{ label: 'Usage' }]}
+      meta={q.data ? `Third-party calls the server made today (${q.data.day}, UTC)` : 'Third-party calls'}
+      cards={[
+        ...(q.isError ? [{ id: 'err', title: 'Usage', icon: GaugeIcon, children: <p className="p-4 text-destructive text-sm">{(q.error as Error).message}</p> }] : []),
+        ...services.map((s) => ({
+          id: s.name,
+          title: s.name,
+          icon: GaugeIcon,
+          children: (
+            <div className="min-w-0 space-y-3">
+              {s.limit.daily ? (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-sm">
+                    <span>Today</span>
+                    <span className="num">{n(s.today.upstream)} of {n(s.limit.daily)}</span>
+                  </div>
+                  <Progress value={Math.min(100, (100 * s.today.upstream) / s.limit.daily)} className="h-1.5" />
+                </div>
+              ) : null}
+              <p className="text-muted-foreground text-xs">{s.limit.note}</p>
+              {s.refusingUntil && (
+                <p className="text-destructive text-sm">Refusing calls until {new Date(s.refusingUntil).toLocaleTimeString()}. The cache answers meanwhile.</p>
+              )}
+              <DetailsTable
+                head={[
+                  { label: 'Client', grow: true },
+                  { label: 'Calls', right: true },
+                  { label: 'Cache', right: true, hideOnPhone: true },
+                  { label: 'Refused', right: true },
+                  { label: 'Failed', right: true, hideOnPhone: true },
+                ]}
+                rows={[
+                  ...(s.clients ?? []).map((c) => ({
+                    key: c.name,
+                    cells: [c.name, <span key="u" className="num">{n(c.upstream)}</span>, <span key="c" className="num">{n(c.cached)}</span>, <span key="r" className="num">{n(c.refused)}</span>, <span key="f" className="num">{n(c.failed)}</span>],
+                  })),
+                  {
+                    key: '__y',
+                    cells: [<span key="y" className="text-muted-foreground">Yesterday, all clients</span>, <span key="u" className="num">{n(s.yesterday.upstream)}</span>, <span key="c" className="num">{n(s.yesterday.cached)}</span>, <span key="r" className="num">{n(s.yesterday.refused)}</span>, <span key="f" className="num">{n(s.yesterday.failed)}</span>],
+                  },
+                ]}
+              />
+            </div>
+          ),
+        })),
+      ]}
+    />
+  );
+}
+
 /* ---------- frame ---------- */
 
 function Frame() {
@@ -519,6 +594,7 @@ function Frame() {
             { title: 'Search', to: '/', icon: SearchIcon, exact: true },
             { title: 'Discover', to: '/ui/discover', icon: CompassIcon },
             { title: 'Downloads', to: '/ui/downloads', icon: DownloadIcon, badge: active || undefined },
+            { title: 'Usage', to: '/ui/usage', icon: GaugeIcon },
           ]}
         />
       }
@@ -535,6 +611,7 @@ const routeTree = root.addChildren([
   createRoute({ getParentRoute: () => root, path: '/', component: Search }),
   createRoute({ getParentRoute: () => root, path: '/ui/discover', component: Discover }),
   createRoute({ getParentRoute: () => root, path: '/ui/downloads', component: Downloads }),
+  createRoute({ getParentRoute: () => root, path: '/ui/usage', component: Usage }),
 ]);
 const router = createRouter({ routeTree });
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } });
