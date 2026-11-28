@@ -51,7 +51,7 @@ func NewOMDB(key string, stop int, dataDir string, log *slog.Logger) *OMDB {
 	}
 	o := &OMDB{key: key, stop: stop, cache: newCache(dataDir, log), log: log,
 		hc: &http.Client{Timeout: 12 * time.Second}, flight: map[string]*omdbCall{}}
-	// Optimistic: a set key reports omdb:true in /glue.json until OMDb rejects
+	// Optimistic: a set key reports omdb:true in /server.json until OMDb rejects
 	// it, so clients actually make the first call.
 	o.up.Store(true)
 	if o.cache.dir != "" {
@@ -150,14 +150,14 @@ func (o *OMDB) Serve(w http.ResponseWriter, r *http.Request, id string) {
 		if e.Status == http.StatusOK {
 			o.write(w, e.Body, "hit")
 		} else {
-			w.Header().Set("X-Glue-Cache", "hit")
+			w.Header().Set("X-Server-Cache", "hit")
 			jsonErr(w, http.StatusNotFound, "omdb: no scores")
 		}
 		return
 	}
 	res, ok := o.resolve(r.Context(), id)
 	if !ok {
-		w.Header().Set("X-Glue-Error", "request canceled")
+		w.Header().Set("X-Server-Error", "request canceled")
 		jsonErr(w, http.StatusBadGateway, "canceled")
 		return
 	}
@@ -166,16 +166,16 @@ func (o *OMDB) Serve(w http.ResponseWriter, r *http.Request, id string) {
 		o.write(w, res.body, "miss")
 	case res.budget:
 		w.Header().Set("Retry-After", strconv.Itoa(secsToMidnight()))
-		w.Header().Set("X-Glue-Error", "omdb daily stop reached")
+		w.Header().Set("X-Server-Error", "omdb daily stop reached")
 		jsonErr(w, http.StatusTooManyRequests, "omdb daily stop reached")
 	case res.status == http.StatusTooManyRequests:
 		w.Header().Set("Retry-After", strconv.Itoa(secsToMidnight()))
 		jsonErr(w, res.status, "omdb: no scores")
 	case res.status == http.StatusNotFound:
-		w.Header().Set("X-Glue-Cache", "miss")
+		w.Header().Set("X-Server-Cache", "miss")
 		jsonErr(w, res.status, "omdb: no scores")
 	default:
-		w.Header().Set("X-Glue-Error", "omdb unreachable")
+		w.Header().Set("X-Server-Error", "omdb unreachable")
 		jsonErr(w, http.StatusBadGateway, "omdb unreachable")
 	}
 }
@@ -241,7 +241,7 @@ func (o *OMDB) write(w http.ResponseWriter, body []byte, state string) {
 	h := w.Header()
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Set("Cache-Control", "public, max-age=86400")
-	h.Set("X-Glue-Cache", state)
+	h.Set("X-Server-Cache", state)
 	_, _ = w.Write(append(body, '\n'))
 }
 

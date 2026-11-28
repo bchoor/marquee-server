@@ -143,15 +143,15 @@ func (t *TMDB) Serve(w http.ResponseWriter, r *http.Request, path string) {
 	if errors.Is(err, errTooLarge) {
 		msg = "tmdb answer too large"
 	}
-	w.Header().Set("X-Glue-Error", msg)
-	w.Header().Set("X-Glue-Cache", "miss")
+	w.Header().Set("X-Server-Error", msg)
+	w.Header().Set("X-Server-Cache", "miss")
 	jsonErr(w, http.StatusBadGateway, msg)
 }
 
 func (t *TMDB) write(w http.ResponseWriter, e cached, state string) {
 	h := w.Header()
 	h.Set("Content-Type", e.Type)
-	h.Set("X-Glue-Cache", state)
+	h.Set("X-Server-Cache", state)
 	if e.Status == http.StatusOK && state != "stale" {
 		secs := int(time.Until(e.Expires).Seconds())
 		if state == "miss" || secs < 0 {

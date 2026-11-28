@@ -8,10 +8,10 @@ import (
 )
 
 // Version is the server version; the image build may override it with
-// -ldflags "-X github.com/bchoor/marquee-glue/internal/config.Version=...".
+// -ldflags "-X github.com/bchoor/marquee-server/internal/config.Version=...".
 var Version = "0.1.0"
 
-// tags arrive as vX.Y.Z; /glue.json reports X.Y.Z.
+// tags arrive as vX.Y.Z; /server.json reports X.Y.Z.
 func init() { Version = strings.TrimPrefix(Version, "v") }
 
 // Server holds the URL and credentials of one media server.
@@ -101,9 +101,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 
 	c := Config{
-		Listen:         str("GLUE_LISTEN", ":8098"),
-		Token:          str("GLUE_TOKEN", ""),
-		Data:           str("GLUE_DATA", "/data"),
+		Listen:         str("SERVER_LISTEN", ":8098"),
+		Token:          str("SERVER_TOKEN", ""),
+		Data:           str("SERVER_DATA", "/data"),
 		Jellyfin:       server("JELLYFIN"),
 		Emby:           server("EMBY"),
 		TMDBToken:      str("TMDB_TOKEN", ""),

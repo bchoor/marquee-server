@@ -1,4 +1,4 @@
-// Command glue is the marquee-glue HTTP server.
+// Command marquee-server is the HTTP server the Marquee TV app talks to.
 package main
 
 import (
@@ -11,10 +11,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bchoor/marquee-glue/internal/config"
-	"github.com/bchoor/marquee-glue/internal/httpapi"
-	"github.com/bchoor/marquee-glue/internal/mediaserver"
-	"github.com/bchoor/marquee-glue/internal/meta"
+	"github.com/bchoor/marquee-server/internal/config"
+	"github.com/bchoor/marquee-server/internal/httpapi"
+	"github.com/bchoor/marquee-server/internal/mediaserver"
+	"github.com/bchoor/marquee-server/internal/meta"
 )
 
 func main() {
@@ -26,7 +26,7 @@ func main() {
 		os.Exit(2)
 	}
 	if cfg.Token == "" {
-		log.Warn("GLUE_TOKEN unset: API is open; keep glue on the LAN only")
+		log.Warn("SERVER_TOKEN unset: API is open; keep the server on the LAN only")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -38,7 +38,7 @@ func main() {
 	tmdb := meta.NewTMDB(cfg.TMDBToken, cfg.Data, log)
 	omdb := meta.NewOMDB(cfg.OMDBKey, cfg.OMDBDailyStop, cfg.Data, log)
 	// Start-up probes run beside the server so a slow or dead upstream never
-	// delays listening; /glue.json reports each feature as it answers.
+	// delays listening; /server.json reports each feature as it answers.
 	if lib != nil {
 		go lib.Probe(ctx)
 	}

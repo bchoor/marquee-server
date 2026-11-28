@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# marquee-glue image: static Go binary on Debian bookworm with jellyfin-ffmpeg.
+# marquee-server image: static Go binary on Debian bookworm with jellyfin-ffmpeg.
 # amd64 only in v0.1 (Intel VAAPI).
 
 FROM golang:1.24-bookworm AS build
@@ -9,8 +9,8 @@ RUN go mod download
 COPY . .
 ARG VERSION=0.1.0
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-    -ldflags "-s -w -X github.com/bchoor/marquee-glue/internal/config.Version=${VERSION}" \
-    -o /out/glue ./cmd/glue
+    -ldflags "-s -w -X github.com/bchoor/marquee-server/internal/config.Version=${VERSION}" \
+    -o /out/marquee-server ./cmd/marquee-server
 
 FROM debian:bookworm-slim
 # jellyfin-ffmpeg from Jellyfin's own apt repository (official packaging).
@@ -30,15 +30,15 @@ RUN apt-get update \
 # Non-root, uid 99 / gid 100 (Unraid nobody:users). The container user needs
 # read/write on /dev/dri/renderD128: pass the host's render group at run time
 # with --group-add <gid> (stat -c %g /dev/dri/renderD128); see README.
-RUN useradd --uid 99 --gid 100 --no-create-home --shell /usr/sbin/nologin glue \
+RUN useradd --uid 99 --gid 100 --no-create-home --shell /usr/sbin/nologin marquee \
  && install -d -o 99 -g 100 /data
 
-COPY --from=build /out/glue /usr/local/bin/glue
+COPY --from=build /out/marquee-server /usr/local/bin/marquee-server
 
-ENV GLUE_LISTEN=:8098 GLUE_DATA=/data \
+ENV SERVER_LISTEN=:8098 SERVER_DATA=/data \
     FFMPEG_PATH=/usr/lib/jellyfin-ffmpeg/ffmpeg \
     LIBVA_DRIVERS_PATH=/usr/lib/jellyfin-ffmpeg/lib/dri
 VOLUME /data
 EXPOSE 8098
 USER 99:100
-ENTRYPOINT ["/usr/local/bin/glue"]
+ENTRYPOINT ["/usr/local/bin/marquee-server"]

@@ -1,5 +1,5 @@
 // Package mediaserver is the one adapter for Jellyfin and Emby: it finds
-// library files by IMDb id, describes them as Stremio streams and fetches the
+// library files by IMDb id, describes them as sources and fetches the
 // servers' own scrub pictures. The two servers differ only in auth and a few
 // URL spellings (jellyfin.go, emby.go).
 package mediaserver
@@ -23,7 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bchoor/marquee-glue/internal/config"
+	"github.com/bchoor/marquee-server/internal/config"
 )
 
 // Kind names a server flavour.
@@ -50,7 +50,7 @@ var ErrNoPictures = errors.New("no server-made scrub pictures")
 // ErrUnknownKey means a jf-/em- file key names no configured server or item.
 var ErrUnknownKey = errors.New("unknown file key")
 
-// Stream is one library file ready to be written as a Stremio stream.
+// Stream is one library file ready to be served as a source.
 type Stream struct {
 	Server   Kind
 	Name     string // "Jellyfin" or "Emby"
@@ -59,6 +59,10 @@ type Stream struct {
 	Filename string
 	Size     int64
 	FileKey  string // jf-<itemId>-<mediaSourceId> or em-...
+
+	Resolution string // "2160p", "1080p", ... or empty
+	HDR        string // "Dolby Vision", "HDR10+", "HDR" or empty
+	Audio      string // default audio track description
 }
 
 const (
@@ -149,7 +153,7 @@ func (l *Library) Probe(ctx context.Context) {
 	}
 }
 
-// Streams lists the library files for a Stremio id ("tt0111161" or
+// Streams lists the library files for an IMDb id ("tt0111161" or
 // "tt0944947:1:2") across all servers. errs holds one client-safe message per
 // server that could not answer ("jellyfin unreachable").
 func (l *Library) Streams(ctx context.Context, typ, id string) (out []Stream, errs []string) {
@@ -632,6 +636,7 @@ func (c *Client) sources(it itemDTO) []Stream {
 			Title:    strings.Join(lines, "\n"),
 			URL:      c.streamURL(it.ID, ms.ID, container),
 			Filename: fileName, Size: ms.Size, FileKey: key,
+			Resolution: res, HDR: picture, Audio: strings.TrimSpace(sound),
 		})
 	}
 	return out

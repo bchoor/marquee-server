@@ -158,7 +158,7 @@ cut:
 }
 
 // fetchTile reads one tile sheet. The playlist names it relative to itself;
-// only the file name and its query are used, so a playlist cannot send glue
+// only the file name and its query are used, so a playlist cannot send the server
 // to another host.
 func (c *Client) fetchTile(ctx context.Context, base, ref string, q url.Values) (image.Image, error) {
 	name, rawq, _ := strings.Cut(ref, "?")

@@ -1,5 +1,5 @@
 // Package httpapi is the HTTP surface: router, auth, CORS and the plain
-// routes (/healthz, /glue.json, /manifest.json).
+// routes (/healthz, /server.json).
 package httpapi
 
 import (
@@ -10,17 +10,17 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/bchoor/marquee-glue/internal/config"
-	"github.com/bchoor/marquee-glue/internal/mediaserver"
-	"github.com/bchoor/marquee-glue/internal/meta"
-	"github.com/bchoor/marquee-glue/internal/stremio"
+	"github.com/bchoor/marquee-server/internal/config"
+	"github.com/bchoor/marquee-server/internal/library"
+	"github.com/bchoor/marquee-server/internal/mediaserver"
+	"github.com/bchoor/marquee-server/internal/meta"
 )
 
 // Scrubber is the seam between this package and internal/scrub.
 //
 // Step 1 only registers the /scrub routes. The scrub engine (step 3) provides
 // a type implementing this interface and main.go passes it in Options.Scrub.
-// While Options.Scrub is nil the /scrub routes answer 404 and /glue.json
+// While Options.Scrub is nil the /scrub routes answer 404 and /server.json
 // reports scrub as false. httpapi validates fileKey (see fileKeyRE) before
 // calling; the implementation owns status codes, headers and bodies for
 // section 3.6 of the spec, and must never log the ?url= query value.
@@ -30,11 +30,11 @@ type Scrubber interface {
 	ServeBIF(w http.ResponseWriter, r *http.Request, fileKey string)
 	// ServeStatus handles GET /scrub/{fileKey}.json: job status, never starts a job.
 	ServeStatus(w http.ResponseWriter, r *http.Request, fileKey string)
-	// Settings reports what /glue.json shows under "scrub".
+	// Settings reports what /server.json shows under "scrub".
 	Settings() ScrubSettings
 }
 
-// ScrubSettings is the "scrub" object of /glue.json.
+// ScrubSettings is the "scrub" object of /server.json.
 type ScrubSettings struct {
 	IntervalS int    `json:"intervalS"`
 	Width     int    `json:"width"`
@@ -49,7 +49,7 @@ type Options struct {
 	Scrub  Scrubber // nil until step 3
 
 	// Each of these is nil when its integration is not configured; its routes
-	// then answer 404 and /glue.json reports the feature as false.
+	// then answer 404 and /server.json reports the feature as false.
 	Library *mediaserver.Library // Jellyfin and/or Emby
 	TMDB    *meta.TMDB
 	OMDB    *meta.OMDB
@@ -70,10 +70,10 @@ func New(o Options) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
-	mux.HandleFunc("GET /glue.json", s.glue)
-	mux.HandleFunc("GET /manifest.json", s.manifest)
+	mux.HandleFunc("GET /server.json", s.serverDoc)
 	mux.HandleFunc("GET /scrub/{name}", s.scrub)
-	mux.HandleFunc("GET /stream/{type}/{id}", s.stream)
+	mux.HandleFunc("GET /library/movie/{imdb}", s.libMovie)
+	mux.HandleFunc("GET /library/series/{imdb}/{season}/{episode}", s.libEpisode)
 	mux.HandleFunc("GET /tmdb/3/{path...}", s.tmdb)
 	mux.HandleFunc("GET /omdb/{name}", s.omdb)
 
@@ -90,15 +90,15 @@ func (s *server) notConfigured(w http.ResponseWriter, what string) {
 	writeJSON(w, http.StatusNotFound, "no-store", map[string]string{"error": what + " not configured"})
 }
 
-// glue serves the capability document. A feature is true only when it is both
+// serverDoc serves the capability document. A feature is true only when it is both
 // configured and implemented in this build; "configured" shows what the
 // environment holds, so a gap between the two is visible while later steps land.
-func (s *server) glue(w http.ResponseWriter, _ *http.Request) {
+func (s *server) serverDoc(w http.ResponseWriter, _ *http.Request) {
 	c := s.Config
 	scrubOn := c.ScrubEnabled && s.Scrub != nil
 
 	doc := map[string]any{
-		"name":    "marquee-glue",
+		"name":    "marquee-server",
 		"version": config.Version,
 		"api":     1,
 		"features": map[string]bool{
@@ -124,21 +124,20 @@ func (s *server) glue(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, "public, max-age=60", doc)
 }
 
-// manifest answers only when a media server is configured (spec 3.4).
-func (s *server) manifest(w http.ResponseWriter, r *http.Request) {
+func (s *server) libMovie(w http.ResponseWriter, r *http.Request) {
 	if s.Library == nil {
 		s.notConfigured(w, "media server")
 		return
 	}
-	(&stremio.Handler{Lib: s.Library}).Manifest(w, r)
+	(&library.Handler{Lib: s.Library}).Movie(w, r)
 }
 
-func (s *server) stream(w http.ResponseWriter, r *http.Request) {
+func (s *server) libEpisode(w http.ResponseWriter, r *http.Request) {
 	if s.Library == nil {
 		s.notConfigured(w, "media server")
 		return
 	}
-	(&stremio.Handler{Lib: s.Library}).Stream(w, r)
+	(&library.Handler{Lib: s.Library}).Episode(w, r)
 }
 
 func (s *server) tmdb(w http.ResponseWriter, r *http.Request) {
@@ -150,7 +149,7 @@ func (s *server) tmdb(w http.ResponseWriter, r *http.Request) {
 }
 
 // omdb answers 404 with the same body as the other routes when OMDB_KEY is
-// unset; /glue.json then reports omdb:false.
+// unset; /server.json then reports omdb:false.
 func (s *server) omdb(w http.ResponseWriter, r *http.Request) {
 	id, ok := strings.CutSuffix(r.PathValue("name"), ".json")
 	if s.OMDB == nil || !ok {
@@ -195,13 +194,13 @@ func writeJSON(w http.ResponseWriter, status int, cache string, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// cors adds the permissive header the Stremio protocol requires to every
+// cors adds the permissive CORS header to every
 // response and answers preflights before auth runs.
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Origin", "*")
-		h.Set("Access-Control-Expose-Headers", "Retry-After, X-Scrub-Final, X-Glue-Error, X-Glue-Cache, ETag")
+		h.Set("Access-Control-Expose-Headers", "Retry-After, X-Scrub-Final, X-Server-Error, X-Server-Cache, ETag")
 		if r.Method == http.MethodOptions {
 			h.Set("Access-Control-Allow-Methods", "GET, OPTIONS")
 			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
@@ -213,7 +212,7 @@ func cors(next http.Handler) http.Handler {
 	})
 }
 
-// auth enforces GLUE_TOKEN: "Authorization: Bearer <t>" or a "/k/<t>/" path
+// auth enforces SERVER_TOKEN: "Authorization: Bearer <t>" or a "/k/<t>/" path
 // prefix, which is stripped before routing. /healthz is always open.
 func (s *server) auth(next http.Handler) http.Handler {
 	token := s.Config.Token
