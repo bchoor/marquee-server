@@ -26,6 +26,10 @@ const (
 	batchSpots = 120 // fine pass works in batches of this many spots (restart points)
 	maxTries   = 3
 	failHold   = 10 * time.Minute
+	// idleStop pauses a job no TV has asked about for this long. A playing TV
+	// asks at least once a minute; a TV that crashed, was force-stopped or lost
+	// Wi-Fi never sends its DELETE, and its job must not run on for nobody.
+	idleStop = 2 * time.Minute
 )
 
 // Service is the scrub engine. It implements httpapi.Scrubber.
@@ -57,6 +61,8 @@ type job struct {
 	done     int
 	total    int
 	err      error
+	lastAsk  time.Time // the last GET for this key
+	kept     bool      // asked for on the admin page: runs to the end with nobody watching
 }
 
 // New starts the engine: SCRUB_JOBS workers, and every unfinished job from before a restart queued again.
@@ -96,6 +102,7 @@ func New(ctx context.Context, cfg config.Config, probe config.Probe, lib *medias
 	for i := 0; i < n; i++ {
 		go s.worker(ctx)
 	}
+	go s.reap(ctx)
 	for _, key := range s.st.unfinished() {
 		if u := s.st.loadURL(key); u != "" {
 			s.enqueue(key, u, false)
@@ -126,7 +133,7 @@ func (s *Service) enqueue(key, rawURL string, checkCap bool) (*job, bool) {
 	if checkCap && s.queueCap > 0 && len(s.waiting) >= s.queueCap {
 		return nil, false
 	}
-	j := &job{key: key, url: rawURL, state: stQueued}
+	j := &job{key: key, url: rawURL, state: stQueued, lastAsk: time.Now()}
 	s.jobs[key] = j
 	s.waiting = append(s.waiting, j)
 	select {
@@ -207,19 +214,54 @@ func (s *Service) markPaused(key string) {
 	}
 }
 
+// pauseLocked stops a job and keeps its pictures. Callers hold s.mu.
+func (s *Service) pauseLocked(j *job) {
+	j.paused = true
+	if j.state == stRunning {
+		j.cancel() // the worker marks it paused when it stops
+	} else {
+		s.dropWaiting(j) // queued: never started, and no worker can take it now
+		delete(s.jobs, j.key)
+		s.markPaused(j.key)
+	}
+}
+
+// touch notes that a TV asked about key now.
+func (s *Service) touch(key string) {
+	s.mu.Lock()
+	if j := s.jobs[key]; j != nil {
+		j.lastAsk = time.Now()
+	}
+	s.mu.Unlock()
+}
+
+// reap pauses jobs nobody has asked about for idleStop; the next GET resumes them.
+func (s *Service) reap(ctx context.Context) {
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		s.mu.Lock()
+		for _, j := range s.jobs {
+			if !j.kept && !j.paused && time.Since(j.lastAsk) > idleStop {
+				s.log.Info("scrub nobody watching", "key", j.key)
+				s.pauseLocked(j)
+			}
+		}
+		s.mu.Unlock()
+	}
+}
+
 // ServeCancel answers DELETE /scrub/{fileKey}: it pauses the job and keeps its pictures.
 func (s *Service) ServeCancel(w http.ResponseWriter, r *http.Request, key string) {
 	s.mu.Lock()
 	j := s.jobs[key]
 	if j != nil {
-		j.paused = true
-		if j.state == stRunning {
-			j.cancel() // the worker marks it paused when it stops
-		} else {
-			s.dropWaiting(j) // queued: never started, and no worker can take it now
-			delete(s.jobs, key)
-			s.markPaused(key)
-		}
+		s.pauseLocked(j)
 	}
 	s.mu.Unlock()
 	m, err := s.st.readMeta(key)
@@ -529,6 +571,7 @@ func (s *Service) running(key string) *job {
 
 // ServeBIF answers GET /scrub/{fileKey}.bif (spec 3.6).
 func (s *Service) ServeBIF(w http.ResponseWriter, r *http.Request, key string) {
+	defer s.touch(key)
 	q := r.URL.Query()
 	m, _ := s.st.readMeta(key)
 	final := s.st.path(key, "index.bif")
@@ -676,6 +719,7 @@ func (s *Service) answerRunning(w http.ResponseWriter, r *http.Request, key stri
 
 // ServeStatus answers GET /scrub/{fileKey}.json; it never starts a job.
 func (s *Service) ServeStatus(w http.ResponseWriter, r *http.Request, key string) {
+	s.touch(key)
 	if j := s.running(key); j != nil {
 		writeJSON(w, http.StatusOK, s.statusOf(j), 0)
 		return

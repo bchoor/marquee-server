@@ -69,6 +69,19 @@ func (s *Service) Jobs() httpapi.ScrubReport {
 		rep.Bytes += size
 		rep.Jobs = append(rep.Jobs, j)
 	}
+	// a file that reused another's pictures (same film, same length) is that
+	// one's row, not a second one
+	have := map[string]bool{}
+	for _, j := range rep.Jobs {
+		have[j.Key] = true
+	}
+	kept := rep.Jobs[:0]
+	for _, j := range rep.Jobs {
+		if j.ReusedFrom == "" || !have[j.ReusedFrom] {
+			kept = append(kept, j)
+		}
+	}
+	rep.Jobs = kept
 	rank := func(st string) int {
 		switch st {
 		case stRunning:
@@ -118,9 +131,13 @@ func (s *Service) Again(ctx context.Context, key string) error {
 	if err := s.st.saveURL(key, raw); err != nil {
 		return err
 	}
-	if _, ok := s.enqueue(key, raw, true); !ok {
+	j, ok := s.enqueue(key, raw, true)
+	if !ok {
 		return errors.New("the queue is full")
 	}
+	s.mu.Lock()
+	j.kept = true
+	s.mu.Unlock()
 	s.log.Info("scrub again", "key", key)
 	return nil
 }
