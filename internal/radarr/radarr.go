@@ -156,6 +156,9 @@ func (c *Client) Ensure(ctx context.Context, tmdb int) (Movie, error) {
 	look["monitored"] = false
 	look["minimumAvailability"] = "released"
 	look["addOptions"] = map[string]any{"searchForMovie": false, "monitor": "none"}
+	if tag := c.marqueeTag(ctx); tag > 0 {
+		look["tags"] = []int{tag}
+	}
 	var added Movie
 	if err := c.call(ctx, "POST", "/movie", look, &added, false); err != nil {
 		return Movie{}, err
@@ -427,7 +430,8 @@ func (c *Client) ClientFor(ctx context.Context, protocol string) string {
 }
 
 // Cancel takes the film's downloads out of Radarr's queue and the download
-// client, and blocklists those releases. It reports whether any was queued.
+// client, and blocklists those releases, then settles the film (see settle).
+// It reports whether any was queued.
 func (c *Client) Cancel(ctx context.Context, movieID int) (bool, error) {
 	var q struct {
 		Records []struct {
@@ -448,7 +452,69 @@ func (c *Client) Cancel(ctx context.Context, movieID int) (bool, error) {
 		}
 		n++
 	}
+	c.settle(ctx, movieID)
 	return n > 0, nil
+}
+
+// settle stops Radarr from fetching the film again by itself once its download
+// is cancelled: a film with no file that Marquee added goes, any other one is
+// left unmonitored. A film with a file is left as it is.
+func (c *Client) settle(ctx context.Context, movieID int) {
+	var m map[string]any
+	if c.call(ctx, "GET", fmt.Sprintf("/movie/%d", movieID), nil, &m, false) != nil {
+		return
+	}
+	if has, _ := m["hasFile"].(bool); has {
+		return
+	}
+	if tag := c.findTag(ctx); tag > 0 {
+		if tags, _ := m["tags"].([]any); tags != nil {
+			for _, t := range tags {
+				if v, _ := t.(float64); int(v) == tag {
+					_ = c.Remove(ctx, movieID)
+					return
+				}
+			}
+		}
+	}
+	if mon, _ := m["monitored"].(bool); mon {
+		m["monitored"] = false
+		_ = c.call(ctx, "PUT", fmt.Sprintf("/movie/%d", movieID), m, nil, false)
+	}
+}
+
+// tagLabel marks the films Marquee added to Radarr, so a cancel can take them out again.
+const tagLabel = "marquee"
+
+// findTag returns the id of Radarr's "marquee" tag, or 0 when there is none.
+func (c *Client) findTag(ctx context.Context) int {
+	var tags []struct {
+		ID    int    `json:"id"`
+		Label string `json:"label"`
+	}
+	if c.call(ctx, "GET", "/tag", nil, &tags, false) != nil {
+		return 0
+	}
+	for _, t := range tags {
+		if t.Label == tagLabel {
+			return t.ID
+		}
+	}
+	return 0
+}
+
+// marqueeTag returns the "marquee" tag's id, creating the tag when Radarr has none (0 on failure).
+func (c *Client) marqueeTag(ctx context.Context) int {
+	if id := c.findTag(ctx); id > 0 {
+		return id
+	}
+	var t struct {
+		ID int `json:"id"`
+	}
+	if c.call(ctx, "POST", "/tag", map[string]string{"label": tagLabel}, &t, false) != nil {
+		return 0
+	}
+	return t.ID
 }
 
 // DeleteFiles deletes the film's files from disk (for a redownload); the film
