@@ -51,6 +51,9 @@ func NewOMDB(key string, stop int, dataDir string, log *slog.Logger) *OMDB {
 	}
 	o := &OMDB{key: key, stop: stop, cache: newCache(dataDir, log), log: log,
 		hc: &http.Client{Timeout: 12 * time.Second}, flight: map[string]*omdbCall{}}
+	// Optimistic: a set key reports omdb:true in /glue.json until OMDb rejects
+	// it, so clients actually make the first call.
+	o.up.Store(true)
 	if o.cache.dir != "" {
 		o.file = filepath.Join(o.cache.dir, "omdb-budget.json")
 		if b, err := os.ReadFile(o.file); err == nil {
