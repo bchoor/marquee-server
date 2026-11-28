@@ -83,6 +83,7 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /tmdb/3/{path...}", s.tmdb)
 	mux.HandleFunc("GET /omdb/{name}", s.omdb)
 	mux.HandleFunc("GET /events", s.events)
+	mux.HandleFunc("GET /jellyfin/{name}", s.pluginFile)
 	mux.HandleFunc("GET /trakt/status", s.traktStatus)
 	mux.HandleFunc("POST /trakt/signin", s.traktSignIn)
 	mux.HandleFunc("DELETE /trakt/signin", s.traktSignOut)
@@ -242,7 +243,8 @@ func cors(next http.Handler) http.Handler {
 }
 
 // auth enforces SERVER_TOKEN: "Authorization: Bearer <t>" or a "/k/<t>/" path
-// prefix, which is stripped before routing. /healthz is always open.
+// prefix, which is stripped before routing. /healthz and the /jellyfin/
+// plugin catalog are always open.
 func (s *server) auth(next http.Handler) http.Handler {
 	token := s.Config.Token
 	if token == "" {
@@ -252,7 +254,7 @@ func (s *server) auth(next http.Handler) http.Handler {
 		return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/jellyfin/") {
 			next.ServeHTTP(w, r)
 			return
 		}
