@@ -3,7 +3,7 @@
 # amd64 only in v0.1 (Intel VAAPI).
 
 # Admin page: React + Lumen, built to static files the Go server serves.
-FROM oven/bun:1.3 AS ui
+FROM oven/bun:1.4.4 AS ui
 WORKDIR /ui
 COPY ui/package.json ui/bun.lock ./
 RUN bun install --frozen-lockfile
