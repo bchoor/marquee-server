@@ -233,13 +233,7 @@ func (c *Client) Grab(ctx context.Context, movieID int, guid string, indexerID i
 		}
 		return err
 	}
-	var m map[string]any
-	if c.call(ctx, "GET", fmt.Sprintf("/movie/%d", movieID), nil, &m, false) == nil {
-		if mon, _ := m["monitored"].(bool); !mon {
-			m["monitored"] = true
-			_ = c.call(ctx, "PUT", fmt.Sprintf("/movie/%d", movieID), m, nil, false)
-		}
-	}
+	c.monitor(ctx, movieID)
 	return nil
 }
 
@@ -340,4 +334,157 @@ func nonEmpty(s ...string) []string {
 		}
 	}
 	return out
+}
+
+// monitor marks the film wanted, so Radarr keeps and imports what lands and
+// does not turn a pushed release down.
+func (c *Client) monitor(ctx context.Context, movieID int) {
+	var m map[string]any
+	if c.call(ctx, "GET", fmt.Sprintf("/movie/%d", movieID), nil, &m, false) == nil {
+		if mon, _ := m["monitored"].(bool); !mon {
+			m["monitored"] = true
+			_ = c.call(ctx, "PUT", fmt.Sprintf("/movie/%d", movieID), m, nil, false)
+		}
+	}
+}
+
+// Push hands an add-on's torrent (a magnet) straight to Radarr, which sends
+// it to its torrent client with no indexer search. It returns that client's name.
+func (c *Client) Push(ctx context.Context, movieID int, title, magnet, indexer string) (string, error) {
+	if title == "" || !strings.HasPrefix(magnet, "magnet:?") {
+		return "", &Error{400, "title and a magnet link are required"}
+	}
+	hash := magnet
+	if i := strings.Index(hash, "btih:"); i >= 0 {
+		hash = hash[i+5:]
+	}
+	if i := strings.IndexByte(hash, '&'); i >= 0 {
+		hash = hash[:i]
+	}
+	if indexer == "" {
+		indexer = "Marquee"
+	}
+	c.monitor(ctx, movieID)
+	body := map[string]any{
+		"title": title, "downloadUrl": magnet, "magnetUrl": magnet, "infoHash": hash,
+		"protocol": "torrent", "movieId": movieID, "indexer": indexer,
+		"publishDate": time.Now().UTC().Format(time.RFC3339),
+	}
+	var raw json.RawMessage
+	if err := c.call(ctx, "POST", "/release/push", body, &raw, true); err != nil {
+		return "", err
+	}
+	type pushed struct {
+		Rejected   bool  `json:"rejected"`
+		Rejections []any `json:"rejections"`
+	}
+	var got []pushed
+	if json.Unmarshal(raw, &got) != nil {
+		var one pushed
+		if json.Unmarshal(raw, &one) == nil {
+			got = []pushed{one}
+		}
+	}
+	if len(got) > 0 && got[0].Rejected {
+		why := "Radarr turned it down"
+		for _, r := range got[0].Rejections {
+			switch v := r.(type) {
+			case string:
+				if v != "" {
+					why = v
+				}
+			case map[string]any:
+				if s, _ := v["reason"].(string); s != "" {
+					why = s
+				}
+			}
+			break
+		}
+		return "", &Error{422, why}
+	}
+	return c.ClientFor(ctx, "torrent"), nil
+}
+
+// ClientFor names Radarr's enabled download client for a protocol ("torrent",
+// "usenet"), the one with the best priority, or "" when it cannot tell.
+func (c *Client) ClientFor(ctx context.Context, protocol string) string {
+	var list []struct {
+		Name     string `json:"name"`
+		Enable   bool   `json:"enable"`
+		Protocol string `json:"protocol"`
+		Priority int    `json:"priority"`
+	}
+	if c.call(ctx, "GET", "/downloadclient", nil, &list, false) != nil {
+		return ""
+	}
+	name, best := "", 1<<30
+	for _, d := range list {
+		if d.Enable && strings.EqualFold(d.Protocol, protocol) && d.Priority < best {
+			name, best = d.Name, d.Priority
+		}
+	}
+	return name
+}
+
+// Cancel takes the film's downloads out of Radarr's queue and the download
+// client, and blocklists those releases. It reports whether any was queued.
+func (c *Client) Cancel(ctx context.Context, movieID int) (bool, error) {
+	var q struct {
+		Records []struct {
+			ID      int `json:"id"`
+			MovieID int `json:"movieId"`
+		} `json:"records"`
+	}
+	if err := c.call(ctx, "GET", fmt.Sprintf("/queue?movieIds=%d&pageSize=20", movieID), nil, &q, false); err != nil {
+		return false, err
+	}
+	n := 0
+	for _, r := range q.Records {
+		if r.MovieID != movieID {
+			continue
+		}
+		if err := c.call(ctx, "DELETE", fmt.Sprintf("/queue/%d?removeFromClient=true&blocklist=true", r.ID), nil, nil, false); err != nil {
+			return n > 0, err
+		}
+		n++
+	}
+	return n > 0, nil
+}
+
+// DeleteFiles deletes the film's files from disk (for a redownload); the film
+// stays in Radarr. It reports how many it deleted.
+func (c *Client) DeleteFiles(ctx context.Context, movieID int) (int, error) {
+	var files []struct {
+		ID int `json:"id"`
+	}
+	if err := c.call(ctx, "GET", fmt.Sprintf("/moviefile?movieId=%d", movieID), nil, &files, false); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, f := range files {
+		if err := c.call(ctx, "DELETE", fmt.Sprintf("/moviefile/%d", f.ID), nil, nil, false); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// Find returns the film Radarr has for a TMDB id, without adding it or
+// searching; ID is 0 when Radarr does not have it.
+func (c *Client) Find(ctx context.Context, tmdb int) (Movie, error) {
+	var have []Movie
+	if err := c.call(ctx, "GET", fmt.Sprintf("/movie?tmdbId=%d", tmdb), nil, &have, false); err != nil {
+		return Movie{}, err
+	}
+	if len(have) == 0 {
+		return Movie{}, nil
+	}
+	return have[0], nil
+}
+
+// Remove drops the film from Radarr, keeping any files and without an import
+// exclusion. It is for a film that a release search added and nothing was picked.
+func (c *Client) Remove(ctx context.Context, movieID int) error {
+	return c.call(ctx, "DELETE", fmt.Sprintf("/movie/%d?deleteFiles=false&addImportExclusion=false", movieID), nil, nil, false)
 }
