@@ -106,7 +106,7 @@ func (s *server) glue(w http.ResponseWriter, _ *http.Request) {
 			"jellyfin": s.Library.Up(mediaserver.Jellyfin),
 			"emby":     s.Library.Up(mediaserver.Emby),
 			"tmdb":     s.TMDB.Up(),
-			"omdb":     s.OMDB != nil,
+			"omdb":     s.OMDB.Up(),
 			"radarr":   false, // v0.2
 		},
 		"configured": map[string]bool{

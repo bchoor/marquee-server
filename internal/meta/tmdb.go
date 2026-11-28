@@ -15,7 +15,12 @@ import (
 	"time"
 )
 
-const tmdbBase = "https://api.themoviedb.org/3/"
+const (
+	tmdbBase    = "https://api.themoviedb.org/3/"
+	tmdbMaxBody = 16 << 20
+)
+
+var errTooLarge = errors.New("tmdb answer too large")
 
 // TMDB forwards GET /tmdb/3/<path> to TMDB with the server-held credential.
 type TMDB struct {
@@ -134,9 +139,13 @@ func (t *TMDB) Serve(w http.ResponseWriter, r *http.Request, path string) {
 		t.write(w, e2, "miss")
 		return
 	}
-	w.Header().Set("X-Glue-Error", "tmdb unreachable")
+	msg := "tmdb unreachable"
+	if errors.Is(err, errTooLarge) {
+		msg = "tmdb answer too large"
+	}
+	w.Header().Set("X-Glue-Error", msg)
 	w.Header().Set("X-Glue-Cache", "miss")
-	jsonErr(w, http.StatusBadGateway, "tmdb unreachable")
+	jsonErr(w, http.StatusBadGateway, msg)
 }
 
 func (t *TMDB) write(w http.ResponseWriter, e cached, state string) {
@@ -219,10 +228,14 @@ func (t *TMDB) origin(ctx context.Context, path string, q url.Values) (cached, e
 		return cached{}, errors.New("unreachable")
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, tmdbMaxBody+1))
 	if err != nil {
 		t.up.Store(false)
 		return cached{}, errors.New("unreachable")
+	}
+	if len(b) > tmdbMaxBody { // truncated JSON must not be cached or served
+		t.log.Warn("tmdb body over limit", "path", path)
+		return cached{}, errTooLarge
 	}
 	t.up.Store(resp.StatusCode < 500 && resp.StatusCode != http.StatusUnauthorized)
 	ct := resp.Header.Get("Content-Type")

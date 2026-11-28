@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 // Jellyfin 12.x refuses X-Emby-Token; it takes the key as
@@ -119,42 +118,41 @@ func (c *Client) trickplayBIF(ctx context.Context, itemID, msID string, width in
 		}
 	}
 
-	sheets := make([]image.Image, len(t.files))
-	errs := make([]error, len(t.files))
-	sem := make(chan struct{}, 4)
-	var wg sync.WaitGroup
-	for i, f := range t.files {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			sheets[i], errs[i] = c.fetchTile(ctx, base, f, q)
-		}()
-	}
-	wg.Wait()
-	for _, e := range errs {
-		if e != nil {
-			return nil, e
-		}
-	}
-
+	// One sheet is decoded and cut at a time, so memory holds a single sheet.
+	// Cells are clamped to the sheet and the first cell outside it ends the
+	// run: no blank frames.
 	frames := make([][]byte, 0, count)
-	for n := 0; n < count; n++ {
-		sheet := sheets[n/per]
-		cell := n % per
-		x0, y0 := (cell%t.cols)*t.w, (cell/t.cols)*t.h
+cut:
+	for _, f := range t.files {
+		if len(frames) >= count {
+			break
+		}
+		sheet, err := c.fetchTile(ctx, base, f, q)
+		if err != nil {
+			return nil, err
+		}
 		sub, ok := sheet.(interface {
 			SubImage(image.Rectangle) image.Image
 		})
 		if !ok {
 			return nil, &Error{c.kind, "sent an unsupported picture"}
 		}
-		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, sub.SubImage(image.Rect(x0, y0, x0+t.w, y0+t.h)), &jpeg.Options{Quality: 85}); err != nil {
-			return nil, &Error{c.kind, "sent an unreadable picture"}
+		bounds := sheet.Bounds()
+		for cell := 0; cell < per && len(frames) < count; cell++ {
+			x0, y0 := bounds.Min.X+(cell%t.cols)*t.w, bounds.Min.Y+(cell/t.cols)*t.h
+			r := image.Rect(x0, y0, x0+t.w, y0+t.h)
+			if !r.In(bounds) {
+				break cut // the sheet ends here: later cells would be blank
+			}
+			var buf bytes.Buffer
+			if err := jpeg.Encode(&buf, sub.SubImage(r), &jpeg.Options{Quality: 85}); err != nil {
+				return nil, &Error{c.kind, "sent an unreadable picture"}
+			}
+			frames = append(frames, buf.Bytes())
 		}
-		frames = append(frames, buf.Bytes())
+	}
+	if len(frames) == 0 {
+		return nil, ErrNoPictures
 	}
 	return WriteBIF(frames, uint32(t.intervalMs)), nil
 }

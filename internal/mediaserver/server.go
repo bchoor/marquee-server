@@ -6,6 +6,8 @@ package mediaserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,9 +79,10 @@ type Client struct {
 	log    *slog.Logger
 	up     atomic.Bool
 
-	mu    sync.Mutex
-	idx   map[string][]entry
-	idxAt time.Time
+	mu        sync.Mutex // guards idx and idxAt only; never held across I/O
+	idx       map[string][]entry
+	idxAt     time.Time
+	rebuildMu sync.Mutex // one index rebuild at a time
 }
 
 func newClient(kind Kind, s config.Server, log *slog.Logger) *Client {
@@ -173,6 +176,45 @@ func (l *Library) Streams(ctx context.Context, typ, id string) (out []Stream, er
 	return out, errs
 }
 
+// maxKey is the longest file key the scrub routes accept: a 2-letter prefix,
+// a dash, and 96 more characters.
+const maxKey = 99
+
+// hashedPrefix marks a media-source part that was too long for the key and was
+// replaced by a hash of itself.
+const hashedPrefix = "h_"
+
+// fileKey builds "jf-<item>-<source>" (or "em-"). Dashes are stripped from the
+// item id so the first dash after the prefix always ends it, whatever form of
+// id (dashed GUID or plain) the server sent. When the whole key would pass
+// maxKey the media-source part, which is the tail, is replaced by "h_" plus a
+// deterministic SHA-256 prefix of the cleaned id; the same file always gets
+// the same key, and Source() finds it again by rebuilding keys, never by
+// matching a cut-off suffix. A hashed source id cannot be sent back to the
+// server, so BIF and Source treat it as "pick by key".
+func (c *Client) fileKey(itemID, msID string) string {
+	prefix := "jf"
+	if c.kind == Emby {
+		prefix = "em"
+	}
+	item := reKey.ReplaceAllString(strings.ReplaceAll(itemID, "-", ""), "")
+	ms := reKey.ReplaceAllString(msID, "")
+	if key := prefix + "-" + item + "-" + ms; len(key) <= maxKey {
+		return key
+	}
+	sum := sha256.Sum256([]byte(ms))
+	h := hashedPrefix + hex.EncodeToString(sum[:12])
+	if len(item) > maxKey-len(prefix)-2-len(h) { // absurd item id: shorten it the same way
+		is := sha256.Sum256([]byte(item))
+		item = hex.EncodeToString(is[:16])
+	}
+	return prefix + "-" + item + "-" + h
+}
+
+func isHashedSource(ms string) bool {
+	return len(ms) == len(hashedPrefix)+24 && strings.HasPrefix(ms, hashedPrefix)
+}
+
 var fileKeyRE = regexp.MustCompile(`^(jf|em)-([A-Za-z0-9_]+)-([A-Za-z0-9_-]*)$`)
 
 // splitKey returns the client and item and media-source ids of a jf-/em- key.
@@ -201,6 +243,9 @@ func (l *Library) BIF(ctx context.Context, fileKey string, width int) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
+	if isHashedSource(ms) {
+		ms = "" // hashed: not a real source id; the server picks its default
+	}
 	if c.kind == Jellyfin {
 		return c.trickplayBIF(ctx, item, ms, width)
 	}
@@ -210,7 +255,7 @@ func (l *Library) BIF(ctx context.Context, fileKey string, width int) ([]byte, e
 // Source returns the direct stream URL and byte size of a jf-/em- file, for
 // the scrub engine's fallback path. The URL carries the server key: never log it.
 func (l *Library) Source(ctx context.Context, fileKey string) (string, int64, error) {
-	c, item, ms, err := l.splitKey(fileKey)
+	c, item, _, err := l.splitKey(fileKey)
 	if err != nil {
 		return "", 0, err
 	}
@@ -220,7 +265,7 @@ func (l *Library) Source(ctx context.Context, fileKey string) (string, int64, er
 	}
 	for _, it := range items {
 		for _, s := range c.sources(it) {
-			if strings.HasSuffix(s.FileKey, "-"+ms) {
+			if s.FileKey == fileKey {
 				return s.URL, s.Size, nil
 			}
 		}
@@ -373,24 +418,50 @@ func imdbOf(it itemDTO) string {
 
 // lookup returns the library entries for one IMDb id. The index is read again
 // after indexTTL, and once more when a title is missing and the index is older
-// than indexMissTTL (a film added a moment ago).
+// than indexMissTTL (a film added a moment ago). The index is replaced whole
+// (copy-on-swap) and the lock is never held during the /Items fetch.
 func (c *Client) lookup(ctx context.Context, imdb string) ([]entry, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	age := time.Since(c.idxAt)
-	if c.idx == nil || age > indexTTL {
-		if err := c.rebuild(ctx); err != nil {
-			return nil, err
-		}
-	} else if _, ok := c.idx[imdb]; !ok && age > indexMissTTL {
-		if err := c.rebuild(ctx); err != nil {
-			return nil, err
-		}
+	idx, at := c.snapshot()
+	age := time.Since(at)
+	stale := idx == nil || age > indexTTL
+	if !stale && age > indexMissTTL {
+		_, found := idx[imdb]
+		stale = !found
 	}
-	return c.idx[imdb], nil
+	if stale {
+		if err := c.refresh(ctx, at); err != nil {
+			return nil, err
+		}
+		idx, _ = c.snapshot()
+	}
+	return idx[imdb], nil
 }
 
-func (c *Client) rebuild(ctx context.Context) error {
+func (c *Client) snapshot() (map[string][]entry, time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.idx, c.idxAt
+}
+
+// refresh rebuilds the index unless another caller already did while this one
+// waited its turn (seen is the index time this caller found stale).
+func (c *Client) refresh(ctx context.Context, seen time.Time) error {
+	c.rebuildMu.Lock()
+	defer c.rebuildMu.Unlock()
+	if _, at := c.snapshot(); !at.Equal(seen) {
+		return nil
+	}
+	m, err := c.fetchIndex(ctx)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.idx, c.idxAt = m, time.Now()
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *Client) fetchIndex(ctx context.Context) (map[string][]entry, error) {
 	var r itemsDTO
 	q := c.userQ(url.Values{
 		"Recursive":        {"true"},
@@ -400,7 +471,7 @@ func (c *Client) rebuild(ctx context.Context) error {
 		"EnableUserData":   {"false"},
 	})
 	if err := c.getJSON(ctx, "/Items", q, &r); err != nil {
-		return err
+		return nil, err
 	}
 	m := map[string][]entry{}
 	for _, it := range r.Items {
@@ -408,8 +479,7 @@ func (c *Client) rebuild(ctx context.Context) error {
 			m[imdb] = append(m[imdb], entry{it.ID, it.Type})
 		}
 	}
-	c.idx, c.idxAt = m, time.Now()
-	return nil
+	return m, nil
 }
 
 // items reads full records (with media sources) for item ids.
@@ -556,14 +626,7 @@ func (c *Client) sources(it itemDTO) []Stream {
 		if fileName == "" {
 			fileName = fmt.Sprintf("%s/%s/%s", c.kind, it.ID, ms.ID)
 		}
-		prefix := "jf"
-		if c.kind == Emby {
-			prefix = "em"
-		}
-		key := prefix + "-" + reKey.ReplaceAllString(it.ID, "") + "-" + reKey.ReplaceAllString(ms.ID, "")
-		if len(key) > 99 { // prefix + 96
-			key = key[:99]
-		}
+		key := c.fileKey(it.ID, ms.ID)
 		out = append(out, Stream{
 			Server: c.kind, Name: kindName(c.kind),
 			Title:    strings.Join(lines, "\n"),

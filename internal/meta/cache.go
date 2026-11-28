@@ -20,7 +20,10 @@ type cached struct {
 	Expires time.Time `json:"expires"`
 }
 
-const memMax = 4000
+const (
+	memMax      = 4000
+	memMaxBytes = 64 << 20 // total body bytes held in memory
+)
 
 // cache is memory plus one JSON file per key under dir. An empty dir means
 // memory only (the data dir was not writable).
@@ -29,6 +32,7 @@ type cache struct {
 	log *slog.Logger
 	mu  sync.Mutex
 	mem map[string]cached
+	sz  int // sum of body lengths in mem
 }
 
 func newCache(dataDir string, log *slog.Logger) *cache {
@@ -71,16 +75,26 @@ func (c *cache) get(key string) (cached, bool, bool) {
 
 func (c *cache) put(h string, e cached) {
 	c.mu.Lock()
-	if len(c.mem) >= memMax {
-		for k := range c.mem { // drop an arbitrary tenth
+	defer c.mu.Unlock()
+	if old, ok := c.mem[h]; ok {
+		c.sz -= len(old.Body)
+		delete(c.mem, h)
+	}
+	if len(e.Body) > memMaxBytes/4 { // too big to hold in memory; disk still has it
+		return
+	}
+	if len(c.mem) >= memMax || c.sz+len(e.Body) > memMaxBytes {
+		// drop arbitrary entries until under 90% of both caps
+		for k, v := range c.mem {
 			delete(c.mem, k)
-			if len(c.mem) < memMax*9/10 {
+			c.sz -= len(v.Body)
+			if len(c.mem) < memMax*9/10 && c.sz+len(e.Body) <= memMaxBytes*9/10 {
 				break
 			}
 		}
 	}
 	c.mem[h] = e
-	c.mu.Unlock()
+	c.sz += len(e.Body)
 }
 
 func (c *cache) set(key string, e cached) {
@@ -96,10 +110,22 @@ func (c *cache) set(key string, e cached) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(p), ".tmp-*")
+	if err != nil {
 		c.log.Warn("meta cache write failed", "err", err)
 		return
 	}
-	_ = os.Rename(tmp, p)
+	tmp := f.Name()
+	_, werr := f.Write(b)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		c.log.Warn("meta cache write failed", "err", werr)
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+	}
 }

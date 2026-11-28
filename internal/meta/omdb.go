@@ -14,10 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-const omdbTTL = 7 * 24 * time.Hour
+const (
+	omdbTTL     = 7 * 24 * time.Hour
+	omdbMissTTL = 24 * time.Hour // not-found answers
+)
 
 // OMDB serves /omdb/{imdbId}.json: parsed scores, cached 7 days, with a daily
 // lookup stop shared by every TV.
@@ -29,9 +33,12 @@ type OMDB struct {
 	log   *slog.Logger
 	file  string // budget counter
 
-	mu  sync.Mutex
-	day int64
-	n   int
+	up atomic.Bool
+
+	mu     sync.Mutex
+	day    int64
+	n      int
+	flight map[string]*omdbCall
 }
 
 // NewOMDB returns nil when no key is set. A stop of 0 or less uses 900.
@@ -43,7 +50,7 @@ func NewOMDB(key string, stop int, dataDir string, log *slog.Logger) *OMDB {
 		stop = 900
 	}
 	o := &OMDB{key: key, stop: stop, cache: newCache(dataDir, log), log: log,
-		hc: &http.Client{Timeout: 12 * time.Second}}
+		hc: &http.Client{Timeout: 12 * time.Second}, flight: map[string]*omdbCall{}}
 	if o.cache.dir != "" {
 		o.file = filepath.Join(o.cache.dir, "omdb-budget.json")
 		if b, err := os.ReadFile(o.file); err == nil {
@@ -61,8 +68,21 @@ func NewOMDB(key string, stop int, dataDir string, log *slog.Logger) *OMDB {
 
 var imdbRE = regexp.MustCompile(`^tt[0-9]{1,12}$`)
 
+// persist writes the counter; the caller holds o.mu.
+func (o *OMDB) persist() {
+	if o.file == "" {
+		return
+	}
+	b, _ := json.Marshal(struct {
+		Day int64
+		N   int
+	}{o.day, o.n})
+	_ = os.WriteFile(o.file, b, 0o644)
+}
+
 // spend counts one lookup against today's (UTC) allowance; false once used up.
-func (o *OMDB) spend() bool {
+// It also returns the day it was counted on, for refund.
+func (o *OMDB) spend() (bool, int64) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	today := time.Now().UTC().Unix() / 86400
@@ -70,29 +90,51 @@ func (o *OMDB) spend() bool {
 		o.day, o.n = today, 0
 	}
 	if o.n >= o.stop {
-		return false
+		return false, today
 	}
 	o.n++
-	if o.file != "" {
-		b, _ := json.Marshal(struct {
-			Day int64
-			N   int
-		}{o.day, o.n})
-		_ = os.WriteFile(o.file, b, 0o644)
-	}
-	return true
+	o.persist()
+	return true, today
 }
 
+// refund gives one lookup back when the request never reached OMDb.
+func (o *OMDB) refund(day int64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.day == day && o.n > 0 {
+		o.n--
+		o.persist()
+	}
+}
+
+// exhaust marks today's allowance as used (OMDb said 429) and saves it, so a
+// restart does not forget.
 func (o *OMDB) exhaust() {
 	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.day, o.n = time.Now().UTC().Unix()/86400, o.stop
-	o.mu.Unlock()
+	o.persist()
 }
+
+// Up reports whether OMDb has answered a request with the key accepted.
+func (o *OMDB) Up() bool { return o != nil && o.up.Load() }
 
 type scores struct {
 	IMDb string `json:"imdb"`
 	RT   string `json:"rt"`
 	MC   string `json:"mc"`
+}
+
+// result is one resolved lookup, shared by every caller waiting on the id.
+type result struct {
+	status int // 200, 404, 429 (OMDb limit), 502
+	body   []byte
+	budget bool // true: our own daily stop, not OMDb's
+}
+
+type omdbCall struct {
+	done chan struct{}
+	res  result
 }
 
 // Serve handles GET /omdb/{imdbId}.json.
@@ -102,30 +144,93 @@ func (o *OMDB) Serve(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	if e, fresh, _ := o.cache.get(id); fresh {
-		o.write(w, e.Body, "hit")
+		if e.Status == http.StatusOK {
+			o.write(w, e.Body, "hit")
+		} else {
+			w.Header().Set("X-Glue-Cache", "hit")
+			jsonErr(w, http.StatusNotFound, "omdb: no scores")
+		}
 		return
 	}
-	if !o.spend() {
+	res, ok := o.resolve(r.Context(), id)
+	if !ok {
+		w.Header().Set("X-Glue-Error", "request canceled")
+		jsonErr(w, http.StatusBadGateway, "canceled")
+		return
+	}
+	switch {
+	case res.status == http.StatusOK:
+		o.write(w, res.body, "miss")
+	case res.budget:
 		w.Header().Set("Retry-After", strconv.Itoa(secsToMidnight()))
 		w.Header().Set("X-Glue-Error", "omdb daily stop reached")
 		jsonErr(w, http.StatusTooManyRequests, "omdb daily stop reached")
-		return
-	}
-	s, status, err := o.lookup(r.Context(), id)
-	switch {
-	case err != nil:
+	case res.status == http.StatusTooManyRequests:
+		w.Header().Set("Retry-After", strconv.Itoa(secsToMidnight()))
+		jsonErr(w, res.status, "omdb: no scores")
+	case res.status == http.StatusNotFound:
+		w.Header().Set("X-Glue-Cache", "miss")
+		jsonErr(w, res.status, "omdb: no scores")
+	default:
 		w.Header().Set("X-Glue-Error", "omdb unreachable")
 		jsonErr(w, http.StatusBadGateway, "omdb unreachable")
-	case status != http.StatusOK:
-		if status == http.StatusTooManyRequests {
-			o.exhaust()
-			w.Header().Set("Retry-After", strconv.Itoa(secsToMidnight()))
+	}
+}
+
+// resolve runs one lookup per id at a time: concurrent callers for the same id
+// wait for the first one's answer instead of spending more budget.
+func (o *OMDB) resolve(ctx context.Context, id string) (result, bool) {
+	o.mu.Lock()
+	if c, ok := o.flight[id]; ok {
+		o.mu.Unlock()
+		select {
+		case <-c.done:
+			return c.res, true
+		case <-ctx.Done():
+			return result{}, false
 		}
-		jsonErr(w, status, "omdb: no scores")
-	default:
+	}
+	c := &omdbCall{done: make(chan struct{})}
+	o.flight[id] = c
+	o.mu.Unlock()
+
+	c.res = o.fetch(context.WithoutCancel(ctx), id)
+	o.mu.Lock()
+	delete(o.flight, id)
+	o.mu.Unlock()
+	close(c.done)
+	return c.res, true
+}
+
+// fetch spends one lookup, asks OMDb, and caches what is worth keeping:
+// scores for 7 days, a not-found answer for 24 hours. A request that failed
+// before OMDb answered gets its spend back.
+func (o *OMDB) fetch(ctx context.Context, id string) result {
+	ok, day := o.spend()
+	if !ok {
+		return result{status: http.StatusTooManyRequests, budget: true}
+	}
+	s, status, err := o.lookup(ctx, id)
+	switch {
+	case err != nil:
+		o.refund(day)
+		return result{status: http.StatusBadGateway}
+	case status == http.StatusOK:
+		o.up.Store(true)
 		b, _ := json.Marshal(s)
 		o.cache.set(id, cached{Status: 200, Type: "application/json", Body: b, Expires: time.Now().Add(omdbTTL)})
-		o.write(w, b, "miss")
+		return result{status: 200, body: b}
+	case status == http.StatusNotFound:
+		o.up.Store(true) // the key worked; the id is simply unknown
+		o.cache.set(id, cached{Status: 404, Type: "application/json", Expires: time.Now().Add(omdbMissTTL)})
+		return result{status: 404}
+	case status == http.StatusTooManyRequests:
+		o.exhaust()
+		return result{status: status}
+	default: // key rejected: not OMDb's fault for the budget, not cacheable
+		o.up.Store(false)
+		o.refund(day)
+		return result{status: http.StatusBadGateway}
 	}
 }
 

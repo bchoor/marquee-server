@@ -76,6 +76,9 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Glue-Error", strings.Join(errs, "; "))
 	}
 	cache := "public, max-age=30"
+	if len(list) > 0 { // stream URLs carry the media-server key: never shared-cache them
+		cache = "private, max-age=30"
+	}
 	if len(errs) > 0 {
 		cache = "no-store"
 	}
