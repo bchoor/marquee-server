@@ -52,7 +52,7 @@ func (s *server) traktRows(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, "no-store", map[string]any{"rows": []trakt.Row{}})
 		return
 	}
-	writeJSON(w, http.StatusOK, "private, max-age=60", map[string]any{"rows": s.Trakt.Rows(r.Context())})
+	writeJSON(w, http.StatusOK, "no-store", map[string]any{"rows": s.Trakt.Rows(r.Context())})
 }
 
 func (s *server) traktWatchlist(w http.ResponseWriter, r *http.Request) {
