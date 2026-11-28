@@ -665,3 +665,17 @@ func nonBlank(s ...string) []string {
 	}
 	return out
 }
+
+// Has reports whether any configured server holds the title (by IMDb id).
+// A server that can't be read counts as not having it.
+func (l *Library) Has(ctx context.Context, imdb string) bool {
+	if l == nil || !strings.HasPrefix(imdb, "tt") {
+		return false
+	}
+	for _, c := range l.clients {
+		if e, err := c.lookup(ctx, imdb); err == nil && len(e) > 0 {
+			return true
+		}
+	}
+	return false
+}

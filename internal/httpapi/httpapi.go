@@ -83,6 +83,7 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /library/movie/{imdb}", s.libMovie)
 	mux.HandleFunc("GET /library/series/{imdb}/{season}/{episode}", s.libEpisode)
 	mux.HandleFunc("GET /tmdb/3/{path...}", s.tmdb)
+	mux.HandleFunc("GET /search/people", s.searchPeople)
 	mux.HandleFunc("GET /omdb/{name}", s.omdb)
 	mux.HandleFunc("GET /events", s.events)
 	mux.HandleFunc("GET /trakt/status", s.traktStatus)
@@ -175,6 +176,20 @@ func (s *server) tmdb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.TMDB.Serve(w, r, r.PathValue("path"))
+}
+
+// searchPeople is person search (meta/people.go): rows of a person's work,
+// each title marked when the library holds it.
+func (s *server) searchPeople(w http.ResponseWriter, r *http.Request) {
+	if s.TMDB == nil {
+		s.notConfigured(w, "tmdb")
+		return
+	}
+	var has meta.LibraryCheck
+	if s.Library != nil {
+		has = s.Library.Has
+	}
+	s.TMDB.ServePeople(w, r, has)
 }
 
 // omdb answers 404 with the same body as the other routes when OMDB_KEY is
