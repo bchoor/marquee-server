@@ -37,7 +37,9 @@ type Release struct {
 func re(s string) *regexp.Regexp { return regexp.MustCompile(`(?i)` + s) }
 
 var (
-	r2160    = re(`\b(?:2160p|4k|uhd)\b`)
+	r2160 = re(`\b2160p\b`)
+	// 4K/UHD names the source, not the encode: "UHD.BluRay.1080p" is 1080p.
+	r4k      = re(`\b(?:4k|uhd)\b`)
 	r1440    = re(`\b1440p\b`)
 	r1080    = re(`\b(?:1080p|fhd)\b`)
 	r720     = re(`\b720p\b`)
@@ -82,6 +84,8 @@ func parse(title string, size int64) Release {
 		rel.Res = 1080
 	case has(r720):
 		rel.Res = 720
+	case has(r4k):
+		rel.Res = 2160
 	case has(rSD):
 		rel.Res = 480
 	}
