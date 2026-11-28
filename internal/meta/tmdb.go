@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/bchoor/marquee-server/internal/usage"
 )
 
 const (
@@ -32,6 +34,7 @@ type TMDB struct {
 
 	mu     sync.Mutex
 	flight map[string]*call
+	until  time.Time // TMDB said 429: no calls before this
 }
 
 type call struct {
@@ -119,11 +122,12 @@ func (t *TMDB) Serve(w http.ResponseWriter, r *http.Request, path string) {
 
 	e, fresh, have := t.cache.get(key)
 	if fresh {
+		usage.Default().Add(r.Context(), "TMDB", usage.Cached)
 		t.write(w, e, "hit")
 		return
 	}
 	e2, err := t.fetch(r.Context(), path, q)
-	if err == nil && e2.Status < 500 {
+	if err == nil && e2.Status < 500 && !(e2.Status == http.StatusTooManyRequests && have) {
 		if e2.Status == http.StatusOK {
 			e2.Expires = time.Now().Add(ttl(path))
 			t.cache.set(key, e2)
@@ -131,7 +135,8 @@ func (t *TMDB) Serve(w http.ResponseWriter, r *http.Request, path string) {
 		t.write(w, e2, "miss")
 		return
 	}
-	if have { // origin failed: an old answer beats none
+	if have { // origin failed or refused: an old answer beats none
+		usage.Default().Add(r.Context(), "TMDB", usage.Cached)
 		t.write(w, e, "stale")
 		return
 	}
@@ -202,6 +207,13 @@ func (t *TMDB) fetch(ctx context.Context, path string, q url.Values) (cached, er
 // token and goes in the Authorization header; a short one is a v3 API key and
 // goes in the query: the same rule as Marquee's Tmdb.request().
 func (t *TMDB) origin(ctx context.Context, path string, q url.Values) (cached, error) {
+	t.mu.Lock()
+	wait := time.Until(t.until)
+	t.mu.Unlock()
+	if wait > 0 { // still inside TMDB's Retry-After: do not call
+		usage.Default().Add(ctx, "TMDB", usage.Refused)
+		return refusal(wait), nil
+	}
 	q2 := url.Values{}
 	for k, v := range q {
 		q2[k] = v
@@ -223,6 +235,7 @@ func (t *TMDB) origin(ctx context.Context, path string, q url.Values) (cached, e
 	}
 	resp, err := t.hc.Do(req)
 	if err != nil {
+		usage.Default().Add(ctx, "TMDB", usage.Failed)
 		t.up.Store(false)
 		t.log.Warn("tmdb request failed", "cause", errString(err))
 		return cached{}, errors.New("unreachable")
@@ -238,6 +251,21 @@ func (t *TMDB) origin(ctx context.Context, path string, q url.Values) (cached, e
 		return cached{}, errTooLarge
 	}
 	t.up.Store(resp.StatusCode < 500 && resp.StatusCode != http.StatusUnauthorized)
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests:
+		d := retryAfter(resp, 10*time.Second)
+		t.mu.Lock()
+		t.until = time.Now().Add(d)
+		t.mu.Unlock()
+		usage.Default().Add(ctx, "TMDB", usage.Refused)
+		usage.Default().Backoff("TMDB", time.Now().Add(d))
+		t.log.Warn("tmdb refused (429), backing off", "seconds", int(d.Seconds()))
+		return refusal(d), nil
+	case resp.StatusCode >= 500:
+		usage.Default().Add(ctx, "TMDB", usage.Failed)
+	default:
+		usage.Default().Add(ctx, "TMDB", usage.Upstream)
+	}
 	ct := resp.Header.Get("Content-Type")
 	if ct == "" {
 		ct = "application/json;charset=utf-8"

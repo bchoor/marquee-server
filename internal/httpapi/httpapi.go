@@ -15,7 +15,9 @@ import (
 	"github.com/bchoor/marquee-server/internal/library"
 	"github.com/bchoor/marquee-server/internal/mediaserver"
 	"github.com/bchoor/marquee-server/internal/meta"
+	"github.com/bchoor/marquee-server/internal/radarr"
 	"github.com/bchoor/marquee-server/internal/trakt"
+	"github.com/bchoor/marquee-server/internal/usage"
 )
 
 // Scrubber is the seam between this package and internal/scrub.
@@ -59,6 +61,7 @@ type Options struct {
 	TMDB    *meta.TMDB
 	OMDB    *meta.OMDB
 	Trakt   *trakt.Trakt
+	Radarr  *radarr.Client
 }
 
 var fileKeyRE = regexp.MustCompile(`^(bt|fn|jf|em)-[A-Za-z0-9_-]{1,96}$`)
@@ -86,6 +89,13 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /search/people", s.searchPeople)
 	mux.HandleFunc("GET /omdb/{name}", s.omdb)
 	mux.HandleFunc("GET /events", s.events)
+	mux.HandleFunc("GET /jellyfin/{name}", s.pluginFile)
+	mux.HandleFunc("GET /radarr/releases", s.radarrReleases)
+	mux.HandleFunc("POST /radarr/grab", s.radarrGrab)
+	mux.HandleFunc("GET /radarr/queue", s.radarrQueue)
+	mux.HandleFunc("GET /{$}", s.uiFile)
+	mux.HandleFunc("GET /ui/{path...}", s.uiFile)
+	mux.HandleFunc("GET /assets/{path...}", s.uiFile)
 	mux.HandleFunc("GET /trakt/status", s.traktStatus)
 	mux.HandleFunc("POST /trakt/signin", s.traktSignIn)
 	mux.HandleFunc("DELETE /trakt/signin", s.traktSignOut)
@@ -93,7 +103,22 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("POST /trakt/watchlist", s.traktWatchlist)
 	mux.HandleFunc("POST /trakt/watched", s.traktWatched)
 
-	return cors(s.auth(mux))
+	mux.HandleFunc("GET /usage", s.usage)
+
+	return cors(s.auth(named(mux)))
+}
+
+// named puts the request's client name (X-Marquee-Client, else its address)
+// into the context, so third-party calls made for it are counted against it.
+func named(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(usage.WithClient(r.Context(), usage.Name(r))))
+	})
+}
+
+// usage serves today's and yesterday's third-party call counts.
+func (s *server) usage(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, "no-store", usage.Default().Report())
 }
 
 // icon is the app icon (Marquee's ticket), for the Unraid template's Icon URL.
@@ -136,7 +161,8 @@ func (s *server) serverDoc(w http.ResponseWriter, _ *http.Request) {
 			"omdb":     s.OMDB.Up(),
 			"trakt":    s.Trakt.SignedIn(),
 			"events":   true,
-			"radarr":   false, // v0.2
+			"radarr":   s.Radarr.Up(),
+			"ui":       s.uiReady(),
 		},
 		"configured": map[string]bool{
 			"jellyfin": c.Jellyfin.Configured(),
@@ -144,6 +170,7 @@ func (s *server) serverDoc(w http.ResponseWriter, _ *http.Request) {
 			"tmdb":     c.TMDBToken != "",
 			"omdb":     c.OMDBKey != "",
 			"trakt":    c.TraktClientID != "",
+			"radarr":   c.RadarrURL != "" && c.RadarrKey != "",
 		},
 	}
 	if scrubOn {
@@ -260,7 +287,7 @@ func cors(next http.Handler) http.Handler {
 		h.Set("Access-Control-Expose-Headers", "Retry-After, X-Scrub-Final, X-Server-Error, X-Server-Cache, ETag")
 		if r.Method == http.MethodOptions {
 			h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Marquee-Client")
 			h.Set("Access-Control-Max-Age", "86400")
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -270,7 +297,8 @@ func cors(next http.Handler) http.Handler {
 }
 
 // auth enforces SERVER_TOKEN: "Authorization: Bearer <t>" or a "/k/<t>/" path
-// prefix, which is stripped before routing. /healthz and /icon.png are always open.
+// prefix, which is stripped before routing. /healthz, /icon.png and the
+// /jellyfin/ plugin catalog are always open.
 func (s *server) auth(next http.Handler) http.Handler {
 	token := s.Config.Token
 	if token == "" {
@@ -280,7 +308,7 @@ func (s *server) auth(next http.Handler) http.Handler {
 		return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || r.URL.Path == "/icon.png" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/icon.png" || strings.HasPrefix(r.URL.Path, "/jellyfin/") || uiPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

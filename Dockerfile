@@ -2,6 +2,14 @@
 # marquee-server image: static Go binary on Debian bookworm with jellyfin-ffmpeg.
 # amd64 only in v0.1 (Intel VAAPI).
 
+# Admin page: React + Lumen, built to static files the Go server serves.
+FROM oven/bun:1.4.4 AS ui
+WORKDIR /ui
+COPY ui/package.json ui/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY ui/ ./
+RUN bunx --bun vite build
+
 FROM golang:1.24-bookworm AS build
 WORKDIR /src
 COPY go.mod ./
@@ -34,8 +42,9 @@ RUN useradd --uid 99 --gid 100 --no-create-home --shell /usr/sbin/nologin marque
  && install -d -o 99 -g 100 /data
 
 COPY --from=build /out/marquee-server /usr/local/bin/marquee-server
+COPY --from=ui /ui/dist /app/ui
 
-ENV SERVER_LISTEN=:8098 SERVER_DATA=/data \
+ENV SERVER_LISTEN=:8098 SERVER_DATA=/data SERVER_UI=/app/ui \
     FFMPEG_PATH=/usr/lib/jellyfin-ffmpeg/ffmpeg \
     LIBVA_DRIVERS_PATH=/usr/lib/jellyfin-ffmpeg/lib/dri
 VOLUME /data

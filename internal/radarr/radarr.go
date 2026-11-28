@@ -1,0 +1,312 @@
+// Package radarr talks to Radarr for downloads: a film's releases from every
+// indexer, ranked the way the Marquee app ranks sources, a grab of one exact
+// release, and the download queue. Radarr owns the download clients; this
+// package never talks to NZBGet, rdt-client or an indexer itself. The API key
+// goes in a header and is never logged.
+package radarr
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Client is one Radarr server.
+type Client struct {
+	base, key string
+	http      *http.Client
+	slow      *http.Client
+	log       *slog.Logger
+}
+
+// New returns nil when url or key is empty, so callers can treat nil as off.
+func New(base, key string, log *slog.Logger) *Client {
+	if base == "" || key == "" {
+		return nil
+	}
+	return &Client{
+		base: strings.TrimRight(base, "/"),
+		key:  key,
+		http: &http.Client{Timeout: 20 * time.Second},
+		// a release search asks every indexer live and can take a minute or more
+		slow: &http.Client{Timeout: 150 * time.Second},
+		log:  log,
+	}
+}
+
+// Error carries Radarr's own reason when it gives one.
+type Error struct {
+	Status int
+	Msg    string
+}
+
+func (e *Error) Error() string { return e.Msg }
+
+func (c *Client) call(ctx context.Context, method, path string, body, out any, slow bool) error {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+"/api/v3"+path, rd)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Api-Key", c.key)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	h := c.http
+	if slow {
+		h = c.slow
+	}
+	resp, err := h.Do(req)
+	if err != nil {
+		return &Error{502, "Radarr did not answer"}
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if resp.StatusCode == http.StatusUnauthorized {
+		return &Error{502, "Radarr rejected the API key"}
+	}
+	if resp.StatusCode >= 300 {
+		return &Error{502, "Radarr: " + reason(data, resp.StatusCode)}
+	}
+	if out == nil || len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}
+
+// reason pulls Radarr's message out of an error body: [{errorMessage}] or {message}.
+func reason(data []byte, status int) string {
+	var list []struct {
+		ErrorMessage string `json:"errorMessage"`
+	}
+	if json.Unmarshal(data, &list) == nil && len(list) > 0 && list[0].ErrorMessage != "" {
+		return list[0].ErrorMessage
+	}
+	var one struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(data, &one) == nil && one.Message != "" {
+		return one.Message
+	}
+	return fmt.Sprintf("answered %d", status)
+}
+
+// Up reports whether the client is configured.
+func (c *Client) Up() bool { return c != nil }
+
+// Movie is the part of Radarr's movie we use.
+type Movie struct {
+	ID        int    `json:"id"`
+	TMDB      int    `json:"tmdbId"`
+	Title     string `json:"title"`
+	Year      int    `json:"year"`
+	HasFile   bool   `json:"hasFile"`
+	Monitored bool   `json:"monitored"`
+}
+
+// Ensure returns the film's Radarr id, adding it unmonitored and without a
+// search when Radarr does not have it yet, so nothing downloads until a
+// release is picked. Profile and root folder are Radarr's first ones.
+func (c *Client) Ensure(ctx context.Context, tmdb int) (Movie, error) {
+	var have []Movie
+	if err := c.call(ctx, "GET", fmt.Sprintf("/movie?tmdbId=%d", tmdb), nil, &have, false); err != nil {
+		return Movie{}, err
+	}
+	if len(have) > 0 && have[0].ID > 0 {
+		return have[0], nil
+	}
+	var look map[string]any
+	if err := c.call(ctx, "GET", fmt.Sprintf("/movie/lookup/tmdb?tmdbId=%d", tmdb), nil, &look, false); err != nil {
+		return Movie{}, err
+	}
+	var profiles []struct {
+		ID int `json:"id"`
+	}
+	if err := c.call(ctx, "GET", "/qualityprofile", nil, &profiles, false); err != nil {
+		return Movie{}, err
+	}
+	var roots []struct {
+		Path string `json:"path"`
+	}
+	if err := c.call(ctx, "GET", "/rootfolder", nil, &roots, false); err != nil {
+		return Movie{}, err
+	}
+	if len(profiles) == 0 || len(roots) == 0 {
+		return Movie{}, &Error{502, "Radarr has no quality profile or root folder"}
+	}
+	delete(look, "id")
+	look["qualityProfileId"] = profiles[0].ID
+	look["rootFolderPath"] = roots[0].Path
+	look["monitored"] = false
+	look["minimumAvailability"] = "released"
+	look["addOptions"] = map[string]any{"searchForMovie": false, "monitor": "none"}
+	var added Movie
+	if err := c.call(ctx, "POST", "/movie", look, &added, false); err != nil {
+		return Movie{}, err
+	}
+	if added.ID <= 0 {
+		return Movie{}, &Error{502, "Radarr did not add the film"}
+	}
+	return added, nil
+}
+
+type rawRelease struct {
+	GUID            string   `json:"guid"`
+	IndexerID       int      `json:"indexerId"`
+	Indexer         string   `json:"indexer"`
+	Protocol        string   `json:"protocol"`
+	Title           string   `json:"title"`
+	Size            int64    `json:"size"`
+	Seeders         *int     `json:"seeders"`
+	Age             int      `json:"age"`
+	Rejected        bool     `json:"rejected"`
+	Rejections      []string `json:"rejections"`
+	DownloadAllowed *bool    `json:"downloadAllowed"`
+}
+
+// Releases lists the film's releases, ranked best first. Ones Radarr cannot
+// send, matched to another film, or disc images are left out.
+func (c *Client) Releases(ctx context.Context, movieID int) ([]Release, error) {
+	var raw []rawRelease
+	if err := c.call(ctx, "GET", fmt.Sprintf("/release?movieId=%d", movieID), nil, &raw, true); err != nil {
+		return nil, err
+	}
+	out := make([]Release, 0, len(raw))
+	for _, r := range raw {
+		if r.DownloadAllowed != nil && !*r.DownloadAllowed {
+			continue
+		}
+		other := false
+		for _, why := range r.Rejections {
+			w := strings.ToLower(why)
+			if strings.Contains(w, "wrong movie") || strings.Contains(w, "unknown movie") {
+				other = true
+			}
+		}
+		if other {
+			continue
+		}
+		rel := parse(r.Title, r.Size)
+		if rel.Disc {
+			continue
+		}
+		rel.GUID, rel.IndexerID, rel.Indexer, rel.Protocol = r.GUID, r.IndexerID, r.Indexer, r.Protocol
+		rel.AgeDays = r.Age
+		if r.Seeders != nil {
+			rel.Seeders = *r.Seeders
+		} else {
+			rel.Seeders = -1
+		}
+		out = append(out, rel)
+	}
+	rank(out)
+	return out, nil
+}
+
+// Grab sends that exact release to Radarr's download client and marks the
+// film wanted, so Radarr keeps and imports it.
+func (c *Client) Grab(ctx context.Context, movieID int, guid string, indexerID int) error {
+	if guid == "" || indexerID <= 0 {
+		return &Error{400, "guid and indexerId are required"}
+	}
+	err := c.call(ctx, "POST", "/release", map[string]any{"guid": guid, "indexerId": indexerID, "movieId": movieID}, nil, true)
+	if err != nil {
+		var re *Error
+		if errors.As(err, &re) && strings.Contains(re.Msg, "404") {
+			return &Error{410, "That search expired. Open the film again to search anew."}
+		}
+		return err
+	}
+	var m map[string]any
+	if c.call(ctx, "GET", fmt.Sprintf("/movie/%d", movieID), nil, &m, false) == nil {
+		if mon, _ := m["monitored"].(bool); !mon {
+			m["monitored"] = true
+			_ = c.call(ctx, "PUT", fmt.Sprintf("/movie/%d", movieID), m, nil, false)
+		}
+	}
+	return nil
+}
+
+// QueueItem is one download in Radarr's queue.
+type QueueItem struct {
+	ID       int     `json:"id"`
+	MovieID  int     `json:"movieId"`
+	TMDB     int     `json:"tmdb"`
+	Title    string  `json:"title"`
+	Year     int     `json:"year"`
+	Release  string  `json:"release"`
+	Size     float64 `json:"size"`
+	Left     float64 `json:"left"`
+	Pct      int     `json:"pct"`
+	TimeLeft string  `json:"timeLeft"`
+	State    string  `json:"state"` // downloading | queued | importing | warning | done
+	Client   string  `json:"client"`
+	Protocol string  `json:"protocol"`
+}
+
+// Queue lists what Radarr is downloading now.
+func (c *Client) Queue(ctx context.Context) ([]QueueItem, error) {
+	var q struct {
+		Records []struct {
+			ID                    int     `json:"id"`
+			MovieID               int     `json:"movieId"`
+			Title                 string  `json:"title"`
+			Size                  float64 `json:"size"`
+			SizeLeft              float64 `json:"sizeleft"`
+			TimeLeft              string  `json:"timeleft"`
+			Status                string  `json:"status"`
+			TrackedDownloadState  string  `json:"trackedDownloadState"`
+			TrackedDownloadStatus string  `json:"trackedDownloadStatus"`
+			DownloadClient        string  `json:"downloadClient"`
+			Protocol              string  `json:"protocol"`
+			Movie                 *Movie  `json:"movie"`
+		} `json:"records"`
+	}
+	if err := c.call(ctx, "GET", "/queue?pageSize=100&includeMovie=true", nil, &q, false); err != nil {
+		return nil, err
+	}
+	out := make([]QueueItem, 0, len(q.Records))
+	for _, r := range q.Records {
+		it := QueueItem{ID: r.ID, MovieID: r.MovieID, Release: r.Title, Size: r.Size, Left: r.SizeLeft,
+			TimeLeft: r.TimeLeft, Client: r.DownloadClient, Protocol: r.Protocol}
+		if r.Movie != nil {
+			it.Title, it.Year, it.TMDB = r.Movie.Title, r.Movie.Year, r.Movie.TMDB
+		}
+		if it.Title == "" {
+			it.Title = r.Title
+		}
+		if r.Size > 0 {
+			it.Pct = int((r.Size - r.SizeLeft) / r.Size * 100)
+		}
+		st := strings.ToLower(r.TrackedDownloadState)
+		switch {
+		case st == "importpending" || st == "importing":
+			it.State = "importing"
+		case strings.EqualFold(r.Status, "warning") || st == "failedpending" || strings.EqualFold(r.TrackedDownloadStatus, "warning"):
+			it.State = "warning"
+		case strings.EqualFold(r.Status, "completed"):
+			it.State = "importing"
+		case strings.EqualFold(r.Status, "queued") || (r.Size > 0 && r.SizeLeft >= r.Size):
+			it.State = "queued"
+		default:
+			it.State = "downloading"
+		}
+		out = append(out, it)
+	}
+	return out, nil
+}

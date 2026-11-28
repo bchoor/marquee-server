@@ -16,9 +16,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/bchoor/marquee-server/internal/usage"
 )
 
 const (
@@ -69,6 +73,7 @@ type Trakt struct {
 	id, secret, file, version string
 	hc                        *http.Client
 	log                       *slog.Logger
+	until                     atomic.Int64 // unix seconds: Trakt said 429, no calls before then
 
 	mu      sync.Mutex
 	tok     *token
@@ -224,6 +229,10 @@ func (t *Trakt) send(ctx context.Context, method, path string, body any, bearer 
 		}
 		rd = bytes.NewReader(b)
 	}
+	if wait := t.until.Load() - time.Now().Unix(); wait > 0 {
+		usage.Default().Add(ctx, "Trakt", usage.Refused)
+		return answer{}, errors.New("trakt rate limited")
+	}
 	req, err := http.NewRequestWithContext(ctx, method, api+path, rd)
 	if err != nil {
 		return answer{}, err
@@ -237,9 +246,25 @@ func (t *Trakt) send(ctx context.Context, method, path string, body any, bearer 
 	}
 	resp, err := t.hc.Do(req)
 	if err != nil {
+		usage.Default().Add(ctx, "Trakt", usage.Failed)
 		return answer{}, errors.New("trakt unreachable")
 	}
 	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests:
+		secs, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		if secs <= 0 || secs > 3600 {
+			secs = 30
+		}
+		t.until.Store(time.Now().Unix() + int64(secs))
+		usage.Default().Add(ctx, "Trakt", usage.Refused)
+		usage.Default().Backoff("Trakt", time.Now().Add(time.Duration(secs)*time.Second))
+		t.log.Warn("trakt refused (429), backing off", "seconds", secs)
+	case resp.StatusCode >= 500:
+		usage.Default().Add(ctx, "Trakt", usage.Failed)
+	default:
+		usage.Default().Add(ctx, "Trakt", usage.Upstream)
+	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
 		return answer{}, errors.New("trakt read failed")
