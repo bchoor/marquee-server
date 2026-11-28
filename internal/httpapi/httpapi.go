@@ -82,6 +82,7 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /library/series/{imdb}/{season}/{episode}", s.libEpisode)
 	mux.HandleFunc("GET /tmdb/3/{path...}", s.tmdb)
 	mux.HandleFunc("GET /omdb/{name}", s.omdb)
+	mux.HandleFunc("GET /events", s.events)
 	mux.HandleFunc("GET /trakt/status", s.traktStatus)
 	mux.HandleFunc("POST /trakt/signin", s.traktSignIn)
 	mux.HandleFunc("DELETE /trakt/signin", s.traktSignOut)
@@ -120,6 +121,7 @@ func (s *server) serverDoc(w http.ResponseWriter, _ *http.Request) {
 			"tmdb":     s.TMDB.Up(),
 			"omdb":     s.OMDB.Up(),
 			"trakt":    s.Trakt.SignedIn(),
+			"events":   true,
 			"radarr":   false, // v0.2
 		},
 		"configured": map[string]bool{

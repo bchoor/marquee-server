@@ -21,9 +21,10 @@ Status: skeleton plus library, TMDB and OMDb routes. The scrub engine is still t
 | `GET /library/movie/{imdb}` | `{"sources":[{server,fileKey,title,url,size,resolution,hdr,audio}]}` (404 until Jellyfin or Emby is configured) |
 | `GET /library/series/{imdb}/{season}/{episode}` | same shape for one episode |
 | `GET /tmdb/3/...`, `GET /omdb/{imdb}.json` | cached TMDB / OMDb lookups |
+| `GET /events` | server-sent events: `trakt.rows` when the Trakt rows change; a `: ping` comment every 25 s |
 | `GET /trakt/status` | `{signedIn,user,pending,error}` (404 until `TRAKT_CLIENT_ID` is set) |
 | `POST /trakt/signin` / `DELETE /trakt/signin` | start a device-code sign-in (`{userCode,verificationUrl,expires}`; the server polls Trakt itself) / sign out |
-| `GET /trakt/rows` | `{"rows":[{title,kind,items:[{id,type,name,year,description,poster,background}]}]}`: Watchlist, the account's own lists, Recommended, Trending; rebuilt every 15 min |
+| `GET /trakt/rows` | `{"rows":[{title,kind,items:[{id,type,name,year,description,poster,background}]}]}`: Watchlist, the account's own lists, Recommended, Trending; rebuilt when Trakt shows activity (checked once a minute; Trakt has no webhooks) and every 6 h |
 | `POST /trakt/watchlist` | `{id,type,on}` adds to or takes off the watchlist |
 | `POST /trakt/watched` | `{id,type,season,episode}` marks a film or episode watched |
 | `GET /scrub/{fileKey}.bif` / `.json` | 404 until the scrub engine lands |

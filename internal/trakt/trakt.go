@@ -22,11 +22,12 @@ import (
 )
 
 const (
-	api      = "https://api.trakt.tv"
-	maxBody  = 8 << 20
-	rowsTTL  = 15 * time.Minute
-	listMax  = 40
-	ownLists = 10 // at most this many of the account's own lists become rows
+	api        = "https://api.trakt.tv"
+	maxBody    = 8 << 20
+	checkEvery = time.Minute   // Trakt has no events: one /sync/last_activities call a minute
+	rebuildMax = 6 * time.Hour // recommendations and trending drift without any activity
+	listMax    = 40
+	ownLists   = 10 // at most this many of the account's own lists become rows
 )
 
 // Item is one title in a row, in the shape Marquee's Home cards use.
@@ -78,6 +79,86 @@ type Trakt struct {
 	rows    []Row
 	rowsAt  time.Time
 	rowsRun bool
+	rowsSum string // fingerprint of rows, to tell listeners only about real changes
+	seen    string // the last /sync/last_activities answer we acted on
+
+	subMu sync.Mutex
+	subs  map[chan struct{}]bool
+}
+
+// Subscribe returns a channel that gets a value whenever the rows change, and
+// a function that stops it. A slow reader misses nothing it needs: one pending
+// value means "reload".
+func (t *Trakt) Subscribe() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	t.subMu.Lock()
+	if t.subs == nil {
+		t.subs = map[chan struct{}]bool{}
+	}
+	t.subs[ch] = true
+	t.subMu.Unlock()
+	return ch, func() {
+		t.subMu.Lock()
+		delete(t.subs, ch)
+		t.subMu.Unlock()
+	}
+}
+
+func (t *Trakt) notify() {
+	t.subMu.Lock()
+	defer t.subMu.Unlock()
+	for ch := range t.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Watch checks Trakt's last-activity times once a minute and rebuilds the rows
+// only when the watchlist, lists or history changed (or every rebuildMax).
+func (t *Trakt) Watch(ctx context.Context) {
+	tick := time.NewTicker(checkEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		t.rowsMu.Lock()
+		old := time.Since(t.rowsAt) > rebuildMax
+		t.rowsMu.Unlock()
+		if old {
+			t.Refresh()
+			continue
+		}
+		if !t.SignedIn() {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		a, err := t.user(cctx, http.MethodGet, "/sync/last_activities", nil)
+		cancel()
+		if err != nil || a.code != http.StatusOK {
+			continue
+		}
+		var act struct {
+			Movies, Shows, Episodes, Lists, Watchlist json.RawMessage
+		}
+		if json.Unmarshal(a.body, &act) != nil {
+			continue
+		}
+		b, _ := json.Marshal(act)
+		sum := string(b)
+		t.rowsMu.Lock()
+		changed := t.seen != "" && t.seen != sum
+		t.seen = sum
+		t.rowsMu.Unlock()
+		if changed {
+			t.log.Info("trakt: activity changed; rebuilding rows")
+			t.Refresh()
+		}
+	}
 }
 
 // New returns nil when no client id is set. The secret is optional: Trakt's
@@ -391,8 +472,9 @@ func (t *Trakt) SignOut(ctx context.Context) {
 	t.pending, t.lastErr = nil, ""
 	t.mu.Unlock()
 	t.rowsMu.Lock()
-	t.rows, t.rowsAt = nil, time.Time{}
+	t.rows, t.rowsAt, t.seen = nil, time.Time{}, ""
 	t.rowsMu.Unlock()
+	t.Refresh()
 	if tk != nil {
 		_, _ = t.send(ctx, http.MethodPost, "/oauth/revoke", t.app(map[string]any{"token": tk.Access}), "")
 	}
@@ -401,16 +483,12 @@ func (t *Trakt) SignOut(ctx context.Context) {
 
 // ---- Curated rows ----
 
-// Rows returns the curated Home rows. A fresh copy is served from memory; a
-// stale one is served while a refresh runs in the background.
+// Rows returns the curated Home rows from memory; Watch keeps them current.
 func (t *Trakt) Rows(ctx context.Context) []Row {
 	t.rowsMu.Lock()
-	rows, at := t.rows, t.rowsAt
+	rows := t.rows
 	t.rowsMu.Unlock()
 	if rows != nil {
-		if time.Since(at) > rowsTTL {
-			t.Refresh()
-		}
 		return rows
 	}
 	return t.build(ctx)
@@ -479,9 +557,14 @@ func (t *Trakt) build(ctx context.Context) []Row {
 			rows = append(rows, r)
 		}
 	}
+	b, _ := json.Marshal(rows)
 	t.rowsMu.Lock()
-	t.rows, t.rowsAt = rows, time.Now()
+	changed := t.rowsSum != "" && t.rowsSum != string(b)
+	t.rows, t.rowsAt, t.rowsSum = rows, time.Now(), string(b)
 	t.rowsMu.Unlock()
+	if changed {
+		t.notify()
+	}
 	return rows
 }
 
