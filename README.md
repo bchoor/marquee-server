@@ -61,7 +61,7 @@ The admin page (Settings, Integrations and Scrub pictures) can set the keys, add
 | `SCRUB_HWACCEL`, `SCRUB_DEVICE` | `auto`, `/dev/dri/renderD128` | `auto` = VAAPI if the probe passes, else software; also `vaapi`, `none` |
 | `SCRUB_JOBS`, `SCRUB_HOST_CONNS`, `SCRUB_HOST_LIMITS`, `SCRUB_QUEUE`, `SCRUB_MAX_GB` | `1`, `4`, `real-debrid.com=8`, `20`, `0` | |
 | `SCRUB_ALLOW_HOSTS` | unset | comma list; unset = any public host |
-| `SCRUB_LAN_HOSTS` | unset | comma list of LAN hosts the server may fetch pictures from (a self-hosted add-on such as altmount); every other private address stays refused |
+| `SCRUB_LAN_HOSTS` | unset | comma list of LAN hosts the server may fetch pictures from (a self-hosted add-on such as altmount), exact names only, no subdomains; every other private address stays refused |
 | `SCRUB_STREAMS`, `SCRUB_FINE` | `true`, `true` | pictures for streams (not only library files); the every-`SCRUB_INTERVAL_S` set after the one-a-minute set |
 | `RADARR_URL`, `RADARR_API_KEY` | unset | downloads go through Radarr; its Connect, Webhook can call `POST /radarr/webhook` so the queue updates at once |
 | `FFMPEG_PATH` | `/usr/lib/jellyfin-ffmpeg/ffmpeg` in the image | |

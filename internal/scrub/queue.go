@@ -73,7 +73,7 @@ func New(ctx context.Context, cfg config.Config, probe config.Probe, lib *medias
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	private := append([]string(nil), cfg.ScrubLAN...)
+	var private []string
 	for _, srv := range []config.Server{cfg.Jellyfin, cfg.Emby} {
 		for _, raw := range []string{srv.URL, srv.PublicURL} {
 			if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
@@ -84,7 +84,7 @@ func New(ctx context.Context, cfg config.Config, probe config.Probe, lib *medias
 	s := &Service{
 		log:      log,
 		st:       store{root},
-		fetch:    NewFetcher(log, cfg.ScrubHostConns, cfg.ScrubHostLimit, cfg.ScrubAllow, private),
+		fetch:    NewFetcher(log, cfg.ScrubHostConns, cfg.ScrubHostLimit, cfg.ScrubAllow, private, cfg.ScrubLAN),
 		dec:      &Decoder{FFmpeg: probe.FFmpeg, Device: cfg.ScrubDevice, VAAPI: probe.HWAccel == "vaapi", Width: cfg.ScrubWidth},
 		interval: cfg.ScrubIntervalS,
 		width:    cfg.ScrubWidth,

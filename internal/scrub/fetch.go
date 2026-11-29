@@ -25,16 +25,17 @@ type Fetcher struct {
 	limits    map[string]int // host suffix -> cap
 	allow     []string       // host suffixes allowed; empty = any public host
 	allowPriv []string       // private hosts allowed anyway (the configured Jellyfin/Emby)
+	lan       []string       // SCRUB_LAN_HOSTS: LAN hosts allowed by exact name only, no subdomains
 
 	mu   sync.Mutex
 	sems map[string]chan struct{}
 }
 
-func NewFetcher(log *slog.Logger, conns int, limits map[string]int, allow, allowPrivate []string) *Fetcher {
+func NewFetcher(log *slog.Logger, conns int, limits map[string]int, allow, allowPrivate, lan []string) *Fetcher {
 	if conns < 1 {
 		conns = 4
 	}
-	f := &Fetcher{log: log, conns: conns, limits: limits, allow: allow, allowPriv: allowPrivate, sems: map[string]chan struct{}{}}
+	f := &Fetcher{log: log, conns: conns, limits: limits, allow: allow, allowPriv: allowPrivate, lan: lan, sems: map[string]chan struct{}{}}
 	tr := &http.Transport{
 		Proxy:           http.ProxyFromEnvironment,
 		DialContext:     (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
@@ -121,6 +122,11 @@ func (f *Fetcher) checkHost(u *url.URL) error {
 	host := strings.ToLower(u.Hostname())
 	if hostMatches(host, f.allowPriv) {
 		return nil
+	}
+	for _, h := range f.lan {
+		if host == h {
+			return nil
+		}
 	}
 	if len(f.allow) > 0 && !hostMatches(host, f.allow) {
 		return fmt.Errorf("host %s not in SCRUB_ALLOW_HOSTS", host)
