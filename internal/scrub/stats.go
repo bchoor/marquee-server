@@ -83,6 +83,8 @@ type live struct {
 	cur      int       // index in passes of the pass running now, -1 when none
 	runAt    time.Time // when this run entered the current pass
 	runDone0 int       // its done count then
+	fetched  int       // keyframes read since then: they lead the decoded count, so the pace shows sooner
+	callAt   time.Time // when the pass call now running started, zero when none
 	posS     float64   // film time of the last keyframe read
 }
 
@@ -98,7 +100,7 @@ func (l *live) set(p []PassStat) {
 func (l *live) enter(i int) {
 	l.mu.Lock()
 	if l.cur != i && i < len(l.passes) {
-		l.cur, l.runAt, l.runDone0 = i, time.Now(), l.passes[i].Done
+		l.cur, l.runAt, l.runDone0, l.fetched = i, time.Now(), l.passes[i].Done, 0
 	}
 	l.mu.Unlock()
 }
@@ -112,17 +114,29 @@ func (l *live) made(n int) {
 	l.mu.Unlock()
 }
 
+// call marks the start of a pass call; took ends it and adds its time to the pass.
+func (l *live) call() time.Time {
+	now := time.Now()
+	l.mu.Lock()
+	l.callAt = now
+	l.mu.Unlock()
+	return now
+}
+
 func (l *live) took(d time.Duration) {
 	l.mu.Lock()
 	if l.cur >= 0 {
 		l.passes[l.cur].TookMs += d.Milliseconds()
 	}
+	l.callAt = time.Time{}
 	l.mu.Unlock()
 }
 
+// at notes a keyframe read, and where in the film it is.
 func (l *live) at(sec float64) {
 	l.mu.Lock()
 	l.posS = sec
+	l.fetched++
 	l.mu.Unlock()
 }
 
@@ -133,6 +147,17 @@ func (l *live) snapshot() []PassStat {
 	return append([]PassStat(nil), l.passes...)
 }
 
+// view is snapshot with the running pass's time so far included, for the admin page.
+func (l *live) view() []PassStat {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p := append([]PassStat(nil), l.passes...)
+	if l.cur >= 0 && !l.callAt.IsZero() {
+		p[l.cur].TookMs += time.Since(l.callAt).Milliseconds()
+	}
+	return p
+}
+
 // eta is the seconds left in the current pass at this run's pace, or -1 when unknown.
 func (l *live) eta() (cur int, etaS int, posS float64) {
 	l.mu.Lock()
@@ -141,11 +166,12 @@ func (l *live) eta() (cur int, etaS int, posS float64) {
 		return -1, -1, l.posS
 	}
 	p := l.passes[l.cur]
-	made, el := p.Done-l.runDone0, time.Since(l.runAt).Seconds()
-	if made <= 0 || el <= 0 {
+	read, el := max(l.fetched, p.Done-l.runDone0), time.Since(l.runAt).Seconds()
+	if read <= 0 || el <= 0 {
 		return l.cur, -1, l.posS
 	}
-	return l.cur, int(float64(p.Total-p.Done) / (float64(made) / el)), l.posS
+	left := max(p.Total-l.runDone0-read, 0)
+	return l.cur, int(float64(left) / (float64(read) / el)), l.posS
 }
 
 // ctx carries the job's byte meter to the fetcher, which counts every range it reads.

@@ -69,7 +69,7 @@ func (s *Service) Jobs() httpapi.ScrubReport {
 			if st.Total > 0 {
 				j.Percent = st.Done * 100 / st.Total
 			}
-			if p := r.live.snapshot(); len(p) > 0 {
+			if p := r.live.view(); len(p) > 0 {
 				passes = p
 				var pos float64
 				cur, eta, pos = r.live.eta()

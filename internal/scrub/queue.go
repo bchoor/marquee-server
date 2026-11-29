@@ -538,7 +538,7 @@ func (s *Service) pass(ctx context.Context, j *job, u *url.URL, ix *Index, cues 
 	if len(todo) == 0 {
 		return nil
 	}
-	t0 := time.Now()
+	t0 := j.live.call()
 	defer func() { j.live.took(time.Since(t0)) }()
 	clusters := make([][]byte, len(todo))
 	errs := make([]error, len(todo))
