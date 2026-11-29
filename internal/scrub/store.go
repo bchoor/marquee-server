@@ -23,7 +23,8 @@ const (
 	stDone     = "done"
 	stFailed   = "failed"
 	stConflict = "conflict"
-	stPaused   = "paused" // stopped by DELETE; resumes on the next GET, not on a restart
+	stPaused   = "paused"    // stopped by DELETE; resumes on the next GET, not on a restart
+	stFollow   = "following" // same title and length as another file's unfinished job: uses that job's pictures
 )
 
 // Meta is meta.json in a file's folder.
@@ -144,7 +145,7 @@ func (s store) unfinished() []string {
 			continue
 		}
 		switch m.State {
-		case stDone, stFailed, stConflict, stPaused:
+		case stDone, stFailed, stConflict, stPaused, stFollow:
 		default:
 			out = append(out, key)
 		}

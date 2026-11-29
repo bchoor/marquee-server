@@ -48,6 +48,9 @@ func (s *Service) Jobs() httpapi.ScrubReport {
 		}
 		if m.State == stDone {
 			j.Percent = 100
+		} else if m.Count > 0 { // stopped or waiting: the pictures made so far are on disk
+			jpgs, _ := filepath.Glob(filepath.Join(s.st.work(key), "c*.jpg"))
+			j.Percent = min(len(jpgs)*100/m.Count, 99)
 		}
 		if r := s.running(key); r != nil {
 			st := s.statusOf(r)

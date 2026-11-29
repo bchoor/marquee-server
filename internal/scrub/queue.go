@@ -100,6 +100,15 @@ func New(ctx context.Context, cfg config.Config, probe config.Probe, lib *medias
 	if n < 1 {
 		n = 1
 	}
+	// files indexed before unfinished ones were listed under their title: list them now,
+	// before any job resumes, so a resumed release can follow another one
+	metas, _ := filepath.Glob(filepath.Join(root, "*", "*", "meta.json"))
+	for _, p := range metas {
+		if m, err := s.st.readMeta(filepath.Base(filepath.Dir(p))); err == nil && m.DurationMs > 0 && m.ReusedFrom == "" &&
+			m.State != stFailed && m.State != stConflict {
+			s.addTitle(m)
+		}
+	}
 	for i := 0; i < n; i++ {
 		go s.worker(ctx)
 	}
@@ -259,6 +268,9 @@ func (s *Service) reap(ctx context.Context) {
 
 // ServeCancel answers DELETE /scrub/{fileKey}: it pauses the job and keeps its pictures.
 func (s *Service) ServeCancel(w http.ResponseWriter, r *http.Request, key string) {
+	if fm, err := s.st.readMeta(key); err == nil && fm.State == stFollow && fm.ReusedFrom != "" {
+		key = fm.ReusedFrom // the job this file follows is the one to pause
+	}
 	s.mu.Lock()
 	j := s.jobs[key]
 	if j != nil {
@@ -275,6 +287,51 @@ func (s *Service) ServeCancel(w http.ResponseWriter, r *http.Request, key string
 		state = stPaused
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"state": state}, 0)
+}
+
+// errFollow ends a job whose file turned out to match another file's unfinished job.
+var errFollow = errors.New("follows another file")
+
+// follow decides whether key uses another file's unfinished job and returns that file's key.
+// A follower whose leader failed or cannot resume goes back to making its own pictures.
+func (s *Service) follow(key string, m *Meta, title string, durMs int64, raw string) string {
+	if m != nil && m.State == stFollow && m.ReusedFrom != "" {
+		if lm, err := s.st.readMeta(m.ReusedFrom); err == nil && lm.State != stFailed && lm.State != stConflict &&
+			(lm.State == stDone || s.running(lm.Key) != nil || s.st.loadURL(lm.Key) != "") {
+			return lm.Key
+		}
+		m.State, m.ReusedFrom = stQueued, ""
+		s.st.writeMeta(m)
+		return ""
+	}
+	if title == "" && m != nil {
+		title = m.Title
+	}
+	if durMs <= 0 && m != nil {
+		durMs = m.DurationMs
+	}
+	var created time.Time
+	if m != nil {
+		created = m.Created
+	}
+	l := s.leaderFor(title, durMs, key, created)
+	if l == nil {
+		return ""
+	}
+	if m == nil {
+		m = &Meta{Key: key, Created: time.Now().UTC(), Engine: Engine}
+	}
+	m.Title, m.DurationMs, m.State, m.ReusedFrom = title, durMs, stFollow, l.Key
+	if raw != "" {
+		s.st.saveURL(key, raw) // so it can make its own pictures if the leader fails
+	}
+	if s.st.writeMeta(m) != nil {
+		return ""
+	}
+	os.RemoveAll(s.st.work(key))
+	os.Remove(s.st.path(key, "partial.bif"))
+	s.log.Info("scrub follows", "key", key, "leader", l.Key)
+	return l.Key
 }
 
 // runSafe runs a job so that a panic on a malformed file fails that job, not the server.
@@ -315,6 +372,14 @@ func (s *Service) runJob(ctx context.Context, j *job) {
 			os.Remove(s.st.path(j.key, "partial.bif"))
 			s.addTitle(m)
 			s.log.Info("scrub done", "key", j.key, "host", m.SourceHost, "pictures", m.Count, "seconds", int(time.Since(t0).Seconds()))
+			return
+		}
+		if errors.Is(err, errFollow) {
+			m.State, m.Tries = stFollow, 0
+			s.st.writeMeta(m)
+			os.RemoveAll(s.st.work(j.key))
+			os.Remove(s.st.path(j.key, "partial.bif"))
+			s.log.Info("scrub follows", "key", j.key, "leader", m.ReusedFrom)
 			return
 		}
 		if ctx.Err() != nil {
@@ -366,6 +431,11 @@ func (s *Service) make(ctx context.Context, j *job, m *Meta) error {
 	if s.reuse(m) { // same title, same length: another file's pictures fit this one
 		return nil
 	}
+	if l := s.leaderFor(m.Title, m.DurationMs, m.Key, m.Created); l != nil {
+		m.ReusedFrom = l.Key
+		return errFollow
+	}
+	s.addTitle(m) // listed while unfinished, so another release of this title can follow it
 	spots := ix.Spots(float64(s.interval))
 	m.Count = len(spots)
 	s.st.writeMeta(m)
@@ -614,6 +684,19 @@ func (s *Service) ServeBIF(w http.ResponseWriter, r *http.Request, key string) {
 	// Same title, same length as a file that is done: no job, its pictures are used.
 	if !exists(final) && title != "" && s.running(key) == nil && s.reuseNow(key, title, durMs) {
 		m, _ = s.st.readMeta(key)
+	}
+
+	if !exists(final) && s.running(key) == nil {
+		if leader := s.follow(key, m, title, durMs, raw); leader != "" {
+			r2 := r.Clone(r.Context())
+			q2 := r2.URL.Query()
+			q2.Del("url")
+			q2.Del("title")
+			q2.Del("durationMs")
+			r2.URL.RawQuery = q2.Encode()
+			s.ServeBIF(w, r2, leader)
+			return
+		}
 	}
 
 	if exists(final) && m != nil {

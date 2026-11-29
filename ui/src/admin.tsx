@@ -85,7 +85,7 @@ const gpuName = (gpu: string, driver?: string) => (gpu === 'vaapi' ? [driver, 'V
 const setName = (s: number) => (s >= 60 ? 'One a minute' : `Every ${s} s`);
 // a stream makes the one-a-minute set first (about 35 s), then fills in the fine set
 const passes = (j: Job) => (j.library || j.intervalS >= 60 ? setName(j.intervalS) : `One a minute, then every ${j.intervalS} s`);
-const stateName: Record<string, string> = { done: 'Done', queued: 'Queued', running: 'Running', partial: 'Running', failed: 'Failed', conflict: 'File changed', paused: 'Stopped' };
+const stateName: Record<string, string> = { done: 'Done', queued: 'Queued', running: 'Running', partial: 'Running', failed: 'Failed', conflict: 'File changed', paused: 'Stopped', following: 'Same as another file' };
 const jobTitle = (j: Job) => j.title || (j.library ? 'Library file' : 'Stream') + ` ${j.key.slice(3, 11)}`;
 
 /* ---------- Scrub pictures ---------- */

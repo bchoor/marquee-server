@@ -11,8 +11,9 @@ import (
 )
 
 // Files of the same title (movie, or episode) whose lengths are within reuseTolMs share
-// one set of pictures: a second release of a film gets no job of its own.
-const reuseTolMs = 2000
+// one set of pictures: a second release of a film gets no job of its own. Releases of one
+// film differ by a logo or a few seconds of credits; 10 s is one picture at the 10 s interval.
+const reuseTolMs = 10000
 
 // titleRE is what ?title= may be: an IMDb or TMDB id, with season and episode for a series
 // (tt0903747:1:2). It is used as a file name, so it starts with a letter or digit.
@@ -62,6 +63,39 @@ func (s *Service) match(title string, durMs int64, self string) *Meta {
 		// only files with pictures of their own, so lengths cannot drift along a chain of reuses
 		if err != nil || sm.State != stDone || sm.ReusedFrom != "" || sm.Engine != Engine || sm.Width != s.width ||
 			sm.IntervalMs != int64(s.interval)*1000 || !exists(s.st.path(k, "index.bif")) {
+			continue
+		}
+		if d := sm.DurationMs - durMs; d <= reuseTolMs && d >= -reuseTolMs {
+			return sm
+		}
+	}
+	return nil
+}
+
+// leaderFor finds an unfinished job of the same title and length that this file can follow
+// instead of starting its own. Only an older job (or, made at the same moment, one with a
+// smaller key) is followed, so two files never wait on each other.
+func (s *Service) leaderFor(title string, durMs int64, self string, selfCreated time.Time) *Meta {
+	if title == "" || durMs <= 0 {
+		return nil
+	}
+	for _, k := range s.siblings(title) {
+		if k == self {
+			continue
+		}
+		sm, err := s.st.readMeta(k)
+		if err != nil || sm.ReusedFrom != "" || sm.DurationMs <= 0 {
+			continue
+		}
+		switch sm.State {
+		case stQueued, stRunning, stPartial, stPaused:
+		default:
+			continue
+		}
+		if s.running(k) == nil && s.st.loadURL(k) == "" {
+			continue // cannot be resumed
+		}
+		if !selfCreated.IsZero() && (sm.Created.After(selfCreated) || (sm.Created.Equal(selfCreated) && k > self)) {
 			continue
 		}
 		if d := sm.DurationMs - durMs; d <= reuseTolMs && d >= -reuseTolMs {
