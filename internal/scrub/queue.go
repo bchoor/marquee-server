@@ -685,6 +685,12 @@ func (s *Service) ServeBIF(w http.ResponseWriter, r *http.Request, key string) {
 		}
 	}
 
+	if durMs <= 0 && m != nil {
+		durMs = m.DurationMs // known from an earlier index read
+	}
+	if title == "" && m != nil {
+		title = m.Title
+	}
 	// Same title, same length as a file that is done: no job, its pictures are used.
 	if !exists(final) && title != "" && s.running(key) == nil && s.reuseNow(key, title, durMs) {
 		m, _ = s.st.readMeta(key)
