@@ -65,11 +65,16 @@ func (s *server) traktWatched(w http.ResponseWriter, r *http.Request) {
 
 // traktProgress is the shared watch state: paused spots and everything watched.
 func (s *server) traktProgress(w http.ResponseWriter, r *http.Request) {
-	if s.Trakt == nil || !s.Trakt.SignedIn() {
-		writeJSON(w, http.StatusOK, "no-store", trakt.Progress{Playback: []trakt.Spot{}, Watched: []string{}})
+	if s.Trakt == nil {
+		writeJSON(w, http.StatusOK, "no-store", trakt.Progress{Playback: []trakt.Spot{}, Watched: []string{}, Spots: []trakt.CutSpot{}})
 		return
 	}
-	writeJSON(w, http.StatusOK, "no-store", s.Trakt.Progress(r.Context()))
+	p := trakt.Progress{Playback: []trakt.Spot{}, Watched: []string{}}
+	if s.Trakt.SignedIn() {
+		p = s.Trakt.Progress(r.Context())
+	}
+	p.Spots = s.Trakt.CutSpots()
+	writeJSON(w, http.StatusOK, "no-store", p)
 }
 
 // traktRatings lists thumbs: {"ratings": {"tt0111161": "up"}}.
@@ -99,13 +104,16 @@ func (s *server) traktPlaying(w http.ResponseWriter, r *http.Request) {
 	}
 	var rep struct {
 		trakt.Mark
-		State string `json:"state"`
+		State      string `json:"state"`
+		Cut        string `json:"cut"`
+		Ms         int64  `json:"ms"`
+		DurationMs int64  `json:"durationMs"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&rep); err != nil {
 		writeJSON(w, http.StatusBadRequest, "no-store", map[string]string{"error": "bad body"})
 		return
 	}
-	if err := s.Trakt.Report(rep.Mark, rep.State); err != nil {
+	if err := s.Trakt.Report(rep.Mark, rep.State, rep.Cut, rep.Ms, rep.DurationMs); err != nil {
 		writeJSON(w, http.StatusBadRequest, "no-store", map[string]string{"error": "bad body"})
 		return
 	}

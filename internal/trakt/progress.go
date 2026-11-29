@@ -18,6 +18,8 @@ import (
 type Progress struct {
 	Playback []Spot   `json:"playback"`
 	Watched  []string `json:"watched"`
+	// Spots is where each cut was left, as the TVs reported it (Trakt keeps no cut)
+	Spots []CutSpot `json:"spots"`
 }
 
 // Spot is one paused film or episode.

@@ -2,7 +2,12 @@ package trakt
 
 import (
 	"context"
+	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,10 +36,85 @@ type playingState struct {
 	mu      sync.Mutex
 	now     map[string]*playing
 	sending bool
+	cuts    map[string]CutSpot // "id" or "id#CUT" (Trakt keeps one percent per title, no cut)
+	loaded  bool
 }
 
-// Report takes one report from a TV: m.Progress is the percent, state playing, paused or stopped.
-func (t *Trakt) Report(m Mark, state string) error {
+// CutSpot is where a film or episode was left in one cut (Extended, Director's Cut…; "" = plain or
+// Theatrical), as the TVs reported it, so every TV resumes each cut at its own spot (Bikram, 2026-11-29).
+type CutSpot struct {
+	ID         string    `json:"id"`
+	Cut        string    `json:"cut"`
+	Ms         int64     `json:"ms"`
+	DurationMs int64     `json:"durationMs"`
+	At         time.Time `json:"at"`
+}
+
+const maxCuts = 2000
+
+func (t *Trakt) cutsFile() string { return filepath.Join(filepath.Dir(t.file), "spots.json") }
+
+// loadCuts reads the kept spots once (caller holds p.mu).
+func (t *Trakt) loadCuts() {
+	p := &t.play
+	if p.loaded {
+		return
+	}
+	p.loaded, p.cuts = true, map[string]CutSpot{}
+	if b, err := os.ReadFile(t.cutsFile()); err == nil {
+		_ = json.Unmarshal(b, &p.cuts)
+	}
+}
+
+// saveCuts writes the kept spots, the oldest dropped past maxCuts (caller holds p.mu).
+func (t *Trakt) saveCuts() {
+	p := &t.play
+	if len(p.cuts) > maxCuts {
+		all := make([]string, 0, len(p.cuts))
+		for k := range p.cuts {
+			all = append(all, k)
+		}
+		sort.Slice(all, func(i, j int) bool { return p.cuts[all[i]].At.Before(p.cuts[all[j]].At) })
+		for _, k := range all[:len(all)-maxCuts] {
+			delete(p.cuts, k)
+		}
+	}
+	b, _ := json.Marshal(p.cuts)
+	_ = os.MkdirAll(filepath.Dir(t.cutsFile()), 0o700)
+	if err := os.WriteFile(t.cutsFile(), b, 0o600); err != nil {
+		t.log.Warn("trakt: spots not saved", "err", err)
+	}
+}
+
+// CutSpots is every kept spot, newest first.
+func (t *Trakt) CutSpots() []CutSpot {
+	p := &t.play
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	t.loadCuts()
+	out := make([]CutSpot, 0, len(p.cuts))
+	for _, c := range p.cuts {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At.After(out[j].At) })
+	return out
+}
+
+func (t *Trakt) tellProgress() {
+	p := &t.prog
+	p.mu.Lock()
+	for ch := range p.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	p.mu.Unlock()
+}
+
+// Report takes one report from a TV: m.Progress is the percent, state playing, paused or stopped; cut,
+// ms and durationMs keep the spot of that cut for every TV.
+func (t *Trakt) Report(m Mark, state, cut string, ms, durationMs int64) error {
 	if !m.valid() || m.Progress == nil || *m.Progress <= 0 || *m.Progress >= 100 || (m.Type == "series" && m.Episode < 1) {
 		return ErrBad
 	}
@@ -57,7 +137,21 @@ func (t *Trakt) Report(m Mark, state string) error {
 		s.due = true
 	}
 	due := s.due
+	if ms > 0 && durationMs > 0 && len(cut) <= 32 {
+		t.loadCuts()
+		ck := k
+		if cut != "" {
+			ck = k + "#" + cut
+		}
+		p.cuts[ck] = CutSpot{ID: k, Cut: cut, Ms: ms, DurationMs: durationMs, At: s.at}
+		if state != "playing" {
+			t.saveCuts()
+		}
+	}
 	p.mu.Unlock()
+	if state != "playing" {
+		t.tellProgress() // the other TV shows the new spot
+	}
 	if due {
 		go t.sendDue()
 	}
@@ -75,6 +169,9 @@ func (t *Trakt) Playing(ctx context.Context) {
 		case <-tick.C:
 			p := &t.play
 			p.mu.Lock()
+			if len(p.now) > 0 && p.loaded {
+				t.saveCuts() // a TV gone quiet left its last spot here
+			}
 			for k, s := range p.now {
 				if time.Since(s.at) > 24*time.Hour {
 					delete(p.now, k) // never taken (signed out a day): the TV still has it
@@ -146,10 +243,21 @@ func (t *Trakt) sendDue() {
 	p.mu.Unlock()
 }
 
-// Forget drops what a TV reported for a title (it was finished or marked watched).
+// Forget drops what the TVs reported for a title, every cut (it was finished or marked watched).
 func (t *Trakt) Forget(m Mark) {
 	p := &t.play
 	p.mu.Lock()
-	delete(p.now, m.key())
+	k := m.key()
+	delete(p.now, k)
+	t.loadCuts()
+	n := len(p.cuts)
+	for ck := range p.cuts {
+		if ck == k || strings.HasPrefix(ck, k+"#") {
+			delete(p.cuts, ck)
+		}
+	}
+	if len(p.cuts) != n {
+		t.saveCuts()
+	}
 	p.mu.Unlock()
 }
