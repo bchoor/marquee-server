@@ -92,6 +92,7 @@ type Trakt struct {
 	subs  map[chan struct{}]bool
 
 	prog progressState
+	play playingState
 	rate ratingsState
 }
 
@@ -745,6 +746,7 @@ func (t *Trakt) Watched(ctx context.Context, m Mark) (int, error) {
 	if !m.valid() || (m.Type == "series" && (m.Season < 0 || m.Episode < 1)) {
 		return 0, ErrBad
 	}
+	t.Forget(m)
 	body := m.body(true)
 	if m.Type == "series" {
 		// by the episode's own Trakt id: a show with nested seasons was answered "added 0" (2026-11-28)

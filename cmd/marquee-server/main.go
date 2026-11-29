@@ -66,6 +66,7 @@ func main() {
 	if tr != nil {
 		go tr.Probe(ctx)
 		go tr.Watch(ctx)
+		go tr.Playing(ctx)
 	}
 
 	var scrubber httpapi.Scrubber

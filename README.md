@@ -30,6 +30,7 @@ Status: skeleton plus library, TMDB and OMDb routes. The scrub engine is still t
 | `POST /trakt/watched` | `{id,type,season,episode}` marks a film or episode watched |
 | `GET /trakt/progress` | the shared watch state: `playback` (paused films and episodes, percent, newest first) and `watched` (ids, episodes as `tt…:season:episode`); event `trakt.progress` when it changes |
 | `POST /trakt/progress` | `{id,type,season,episode,progress}` saves where it stopped (percent); `progress: 0` forgets it |
+| `POST /trakt/playing` | `{id,type,season,episode,progress,state}` a TV report, every 10 s while it plays and at once on `paused` or `stopped`; the server sends the spot to Trakt on a pause or a stop, and for a TV that goes quiet while `playing` (crash, power off) after 60 s; a spot Trakt refused is tried again every 15 s |
 | `GET /trakt/ratings` | thumbs on films and whole shows: `{"ratings": {"tt…": "up" \| "down"}}`, from Trakt ratings (7-10 up, 1-4 down) |
 | `POST /trakt/ratings` | `{id,type,thumb}` sets thumbs up (Trakt 10), down (Trakt 1), or `thumb: ""` clears the rating |
 | `GET /scrub/{fileKey}.bif` / `.json` | 404 until the scrub engine lands |

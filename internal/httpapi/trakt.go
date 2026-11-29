@@ -90,6 +90,28 @@ func (s *server) traktPause(w http.ResponseWriter, r *http.Request) {
 	s.traktMark(w, r, s.Trakt.Pause)
 }
 
+// traktPlaying takes a TV's playback report (every 10 s while playing, and on a pause or a stop);
+// the server sends the spot to Trakt itself, also when the TV goes quiet.
+func (s *server) traktPlaying(w http.ResponseWriter, r *http.Request) {
+	if s.Trakt == nil {
+		s.notConfigured(w, "trakt")
+		return
+	}
+	var rep struct {
+		trakt.Mark
+		State string `json:"state"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&rep); err != nil {
+		writeJSON(w, http.StatusBadRequest, "no-store", map[string]string{"error": "bad body"})
+		return
+	}
+	if err := s.Trakt.Report(rep.Mark, rep.State); err != nil {
+		writeJSON(w, http.StatusBadRequest, "no-store", map[string]string{"error": "bad body"})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *server) traktMark(w http.ResponseWriter, r *http.Request, do func(context.Context, trakt.Mark) (int, error)) {
 	if s.Trakt == nil || !s.Trakt.SignedIn() {
 		s.notConfigured(w, "trakt sign-in")
