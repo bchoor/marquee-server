@@ -53,6 +53,7 @@ type Config struct {
 	ScrubQueue     int
 	ScrubMaxGB     int
 	ScrubAllow     []string
+	ScrubLAN       []string // LAN hosts (and their subdomains) the server may fetch from, such as a self-hosted add-on
 	ScrubStreams   bool // make pictures for streams, not only library files
 	ScrubFine      bool // the every-SCRUB_INTERVAL_S set after the one-a-minute set
 
@@ -156,6 +157,11 @@ func Load(getenv func(string) string) (Config, error) {
 	for _, h := range strings.Split(getenv("SCRUB_ALLOW_HOSTS"), ",") {
 		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
 			c.ScrubAllow = append(c.ScrubAllow, h)
+		}
+	}
+	for _, h := range strings.Split(getenv("SCRUB_LAN_HOSTS"), ",") {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			c.ScrubLAN = append(c.ScrubLAN, h)
 		}
 	}
 
