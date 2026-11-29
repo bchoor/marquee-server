@@ -322,14 +322,17 @@ func (s *Service) follow(key string, m *Meta, title string, durMs int64, raw str
 		m = &Meta{Key: key, Created: time.Now().UTC(), Engine: Engine}
 	}
 	m.Title, m.DurationMs, m.State, m.ReusedFrom = title, durMs, stFollow, l.Key
-	if raw != "" {
-		s.st.saveURL(key, raw) // so it can make its own pictures if the leader fails
+	if raw == "" {
+		raw = s.st.loadURL(key)
 	}
 	if s.st.writeMeta(m) != nil {
 		return ""
 	}
 	os.RemoveAll(s.st.work(key))
 	os.Remove(s.st.path(key, "partial.bif"))
+	if raw != "" {
+		s.st.saveURL(key, raw) // so it can make its own pictures if the leader fails
+	}
 	s.log.Info("scrub follows", "key", key, "leader", l.Key)
 	return l.Key
 }
@@ -379,6 +382,7 @@ func (s *Service) runJob(ctx context.Context, j *job) {
 			s.st.writeMeta(m)
 			os.RemoveAll(s.st.work(j.key))
 			os.Remove(s.st.path(j.key, "partial.bif"))
+			s.st.saveURL(j.key, s.urlOf(j)) // kept, so it can make its own pictures if the leader fails
 			s.log.Info("scrub follows", "key", j.key, "leader", m.ReusedFrom)
 			return
 		}
