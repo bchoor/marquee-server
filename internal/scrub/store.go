@@ -29,23 +29,25 @@ const (
 
 // Meta is meta.json in a file's folder.
 type Meta struct {
-	Key        string    `json:"key"`
-	Bytes      int64     `json:"bytes"`
-	DurationMs int64     `json:"durationMs"`
-	IntervalMs int64     `json:"intervalMs"`
-	Width      int       `json:"width"`
-	Count      int       `json:"count"`
-	Engine     int       `json:"engine"`
-	SourceHost string    `json:"sourceHost"`
-	Title      string    `json:"title,omitempty"`      // the movie or episode the client says this file is
-	ReusedFrom string    `json:"reusedFrom,omitempty"` // pictures taken from this key (same title and length)
-	URLHash    string    `json:"urlHash,omitempty"`    // sha256 of the last url, to tell a fresh link from the old one
-	State      string    `json:"state"`
-	Tries      int       `json:"tries"`
-	Error      string    `json:"error,omitempty"`
-	Created    time.Time `json:"created"`
-	Updated    time.Time `json:"updated"`
-	Finished   time.Time `json:"finished,omitempty"`
+	Key        string     `json:"key"`
+	Bytes      int64      `json:"bytes"`
+	DurationMs int64      `json:"durationMs"`
+	IntervalMs int64      `json:"intervalMs"`
+	Width      int        `json:"width"`
+	Count      int        `json:"count"`
+	Engine     int        `json:"engine"`
+	SourceHost string     `json:"sourceHost"`
+	Name       string     `json:"name,omitempty"`       // the file's name, for the admin page (never the URL)
+	Passes     []PassStat `json:"passes,omitempty"`     // each pass's count and time, kept when a job stops
+	Title      string     `json:"title,omitempty"`      // the movie or episode the client says this file is
+	ReusedFrom string     `json:"reusedFrom,omitempty"` // pictures taken from this key (same title and length)
+	URLHash    string     `json:"urlHash,omitempty"`    // sha256 of the last url, to tell a fresh link from the old one
+	State      string     `json:"state"`
+	Tries      int        `json:"tries"`
+	Error      string     `json:"error,omitempty"`
+	Created    time.Time  `json:"created"`
+	Updated    time.Time  `json:"updated"`
+	Finished   time.Time  `json:"finished,omitempty"`
 }
 
 // store is /data/scrub/<kk>/<fileKey>/, kk = first 2 hex of sha1(fileKey).

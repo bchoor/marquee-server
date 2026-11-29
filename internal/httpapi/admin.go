@@ -37,6 +37,30 @@ type ScrubJob struct {
 	ReusedFrom string    `json:"reusedFrom,omitempty"`
 	CanAgain   bool      `json:"canAgain"`
 	Updated    time.Time `json:"updated"`
+
+	// the job panel
+	Name      string      `json:"name,omitempty"` // file name, never the URL
+	FileBytes int64       `json:"fileBytes,omitempty"`
+	DurationS int         `json:"durationS,omitempty"`
+	Tries     int         `json:"tries,omitempty"`
+	Engine    int         `json:"engine,omitempty"`
+	Created   time.Time   `json:"created"`
+	Finished  *time.Time  `json:"finished,omitempty"`
+	Passes    []ScrubPass `json:"passes,omitempty"`
+	// only while it runs
+	ReadBps  float64 `json:"readBps,omitempty"`  // bytes a second read from the source, last 10 s
+	PicsPerS float64 `json:"picsPerS,omitempty"` // pictures decoded a second, last 10 s
+	PosS     int     `json:"posS,omitempty"`     // film time of the last keyframe read
+}
+
+// ScrubPass is one pass of a job: the one-a-minute set, or the fine set.
+type ScrubPass struct {
+	Name    string `json:"name"` // coarse | fine | all
+	Done    int    `json:"done"`
+	Total   int    `json:"total"`
+	TookS   int    `json:"tookS"`
+	Running bool   `json:"running,omitempty"`
+	EtaS    int    `json:"etaS,omitempty"` // seconds left in the running pass, at this run's pace; 0 when unknown
 }
 
 // ScrubReport is GET /admin/scrub.

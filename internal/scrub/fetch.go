@@ -145,13 +145,14 @@ func (f *Fetcher) checkHost(u *url.URL) error {
 
 // Resolve follows redirects with a small range read (never 0-0: Real-Debrid's server hangs on it)
 // and returns the final URL and the file size.
-func (f *Fetcher) Resolve(ctx context.Context, raw string) (*url.URL, int64, error) {
+// Resolve also returns the file's name for the admin page (fileName), or "".
+func (f *Fetcher) Resolve(ctx context.Context, raw string) (*url.URL, int64, string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, 0, noURL(err)
+		return nil, 0, "", noURL(err)
 	}
 	if err := f.checkHost(u); err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
 	// Network errors (Real-Debrid resets) are retried like Get; a wrong status is not.
 	var resp *http.Response
@@ -162,7 +163,7 @@ func (f *Fetcher) Resolve(ctx context.Context, raw string) (*url.URL, int64, err
 		select {
 		case s <- struct{}{}:
 		case <-ctx.Done():
-			return nil, 0, ctx.Err()
+			return nil, 0, "", ctx.Err()
 		}
 		resp, err = f.client.Do(req)
 		<-s
@@ -170,27 +171,27 @@ func (f *Fetcher) Resolve(ctx context.Context, raw string) (*url.URL, int64, err
 			break
 		}
 		if try == 5 || ctx.Err() != nil {
-			return nil, 0, noURL(err)
+			return nil, 0, "", noURL(err)
 		}
 		f.log.Info("scrub resolve retry", "host", u.Hostname(), "try", try+1, "err", noURL(err))
 		select {
 		case <-time.After(time.Duration(1<<try) * time.Second):
 		case <-ctx.Done():
-			return nil, 0, ctx.Err()
+			return nil, 0, "", ctx.Err()
 		}
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != http.StatusPartialContent {
-		return nil, 0, fmt.Errorf("upstream status %d (no range support?)", resp.StatusCode)
+		return nil, 0, "", fmt.Errorf("upstream status %d (no range support?)", resp.StatusCode)
 	}
 	cr := resp.Header.Get("Content-Range")
 	i := strings.LastIndexByte(cr, '/')
 	size, err := strconv.ParseInt(cr[i+1:], 10, 64)
 	if i < 0 || err != nil || size <= 0 {
-		return nil, 0, fmt.Errorf("bad Content-Range %q", cr)
+		return nil, 0, "", fmt.Errorf("bad Content-Range %q", cr)
 	}
-	return resp.Request.URL, size, nil
+	return resp.Request.URL, size, fileName(resp), nil
 }
 
 // Get reads bytes a..b inclusive, waiting for a slot on the host, retrying with backoff
@@ -247,6 +248,7 @@ func (f *Fetcher) get(ctx context.Context, u *url.URL, a, b int64) ([]byte, erro
 	if int64(len(data)) != want {
 		return nil, fmt.Errorf("short read %d of %d", len(data), want)
 	}
+	countRead(ctx, len(data))
 	return data, nil
 }
 

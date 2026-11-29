@@ -39,6 +39,16 @@ func (s *Service) Jobs() httpapi.ScrubReport {
 			Error:      m.Error,
 			ReusedFrom: m.ReusedFrom,
 			Updated:    m.Updated,
+			Name:       m.Name,
+			FileBytes:  m.Bytes,
+			DurationS:  int(m.DurationMs / 1000),
+			Tries:      m.Tries,
+			Engine:     m.Engine,
+			Created:    m.Created,
+		}
+		if !m.Finished.IsZero() {
+			f := m.Finished
+			j.Finished = &f
 		}
 		if j.IntervalS == 0 {
 			j.IntervalS = s.interval
@@ -52,12 +62,32 @@ func (s *Service) Jobs() httpapi.ScrubReport {
 			jpgs, _ := filepath.Glob(filepath.Join(s.st.work(key), "c*.jpg"))
 			j.Percent = min(len(jpgs)*100/m.Count, 99)
 		}
+		passes, cur, eta := m.Passes, -1, -1
 		if r := s.running(key); r != nil {
 			st := s.statusOf(r)
 			j.State, j.Queue = st.State, st.Queue
 			if st.Total > 0 {
 				j.Percent = st.Done * 100 / st.Total
 			}
+			if p := r.live.snapshot(); len(p) > 0 {
+				passes = p
+				var pos float64
+				cur, eta, pos = r.live.eta()
+				j.ReadBps, j.PicsPerS, j.PosS = r.live.read.rate(), r.live.pics.rate(), int(pos)
+			}
+		}
+		done, total := 0, 0
+		for i, p := range passes {
+			sp := httpapi.ScrubPass{Name: p.Name, Done: p.Done, Total: p.Total, TookS: int(p.TookMs / 1000), Running: i == cur}
+			if i == cur && eta >= 0 {
+				sp.EtaS = max(eta, 1)
+			}
+			j.Passes = append(j.Passes, sp)
+			done, total = done+p.Done, total+p.Total
+		}
+		// the row's bar and the panel's passes come from the same counts
+		if total > 0 && m.State != stDone {
+			j.Percent = min(done*100/total, 99)
 		}
 		j.CanAgain = j.Library || s.st.loadURL(key) != ""
 		switch j.State {
@@ -126,7 +156,7 @@ func (s *Service) Again(ctx context.Context, key string) error {
 	os.Remove(s.st.path(key, "index.bif"))
 	os.Remove(s.st.path(key, "partial.bif"))
 	os.RemoveAll(s.st.work(key))
-	m.State, m.Tries, m.Error, m.Count, m.Bytes, m.ReusedFrom = stQueued, 0, "", 0, 0, ""
+	m.State, m.Tries, m.Error, m.Count, m.Bytes, m.ReusedFrom, m.Passes = stQueued, 0, "", 0, 0, "", nil
 	m.URLHash, m.Created, m.Finished = urlHash(raw), time.Now().UTC(), time.Time{}
 	if err := s.st.writeMeta(m); err != nil {
 		return err

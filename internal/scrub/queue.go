@@ -64,6 +64,7 @@ type job struct {
 	lastAsk  time.Time // the last GET for this key
 	kept     bool      // asked for on the admin page: runs to the end with nobody watching
 	cpuOnly  bool      // the GPU could not decode this file; only its worker touches this
+	live     *live     // the admin page's numbers; set at creation, never replaced
 }
 
 // New starts the engine: SCRUB_JOBS workers, and every unfinished job from before a restart queued again.
@@ -143,7 +144,7 @@ func (s *Service) enqueue(key, rawURL string, checkCap bool) (*job, bool) {
 	if checkCap && s.queueCap > 0 && len(s.waiting) >= s.queueCap {
 		return nil, false
 	}
-	j := &job{key: key, url: rawURL, state: stQueued, lastAsk: time.Now()}
+	j := &job{key: key, url: rawURL, state: stQueued, lastAsk: time.Now(), live: newLive()}
 	s.jobs[key] = j
 	s.waiting = append(s.waiting, j)
 	select {
@@ -418,11 +419,15 @@ func (e *sizeConflict) Error() string {
 // make runs the coarse pass, then the fine pass in batches. A cue whose JPEG is already in
 // work/ is skipped, so a restart carries on where it stopped.
 func (s *Service) make(ctx context.Context, j *job, m *Meta) error {
-	u, size, err := s.fetch.Resolve(ctx, s.urlOf(j))
+	ctx = withReads(ctx, &j.live.read)
+	u, size, name, err := s.fetch.Resolve(ctx, s.urlOf(j))
 	if err != nil {
 		return err
 	}
 	m.SourceHost = u.Hostname()
+	if name != "" {
+		m.Name = name
+	}
 	if m.Bytes != 0 && m.Bytes != size {
 		return &sizeConflict{m.Bytes, size}
 	}
@@ -461,9 +466,24 @@ func (s *Service) make(ctx context.Context, j *job, m *Meta) error {
 	s.mu.Unlock()
 
 	step := coarseS / s.interval
+	var coarse []int
 	if step > 1 {
-		coarse := uniqCues(spots, step)
-		if err := s.pass(ctx, j, u, ix, coarse, jpg); err != nil {
+		coarse = uniqCues(spots, step)
+	}
+	j.live.set(passStats(m.Passes, all, coarse, s.fine, jpg))
+	// run is one pass call; its counts and time go to meta.json after it, also when it fails
+	run := func(i int, cues []int) error {
+		j.live.enter(i)
+		err := s.pass(ctx, j, u, ix, cues, jpg)
+		m.Passes = j.live.snapshot()
+		s.st.writeMeta(m)
+		return err
+	}
+
+	fineAt := 0
+	if step > 1 {
+		fineAt = 1
+		if err := run(0, coarse); err != nil {
 			return err
 		}
 		var pics [][]byte
@@ -488,7 +508,7 @@ func (s *Service) make(ctx context.Context, j *job, m *Meta) error {
 		if b > len(spots) {
 			b = len(spots)
 		}
-		if err := s.pass(ctx, j, u, ix, uniqCues(spots[a:b], 1), jpg); err != nil {
+		if err := run(fineAt, uniqCues(spots[a:b], 1)); err != nil {
 			return err
 		}
 	}
@@ -518,6 +538,8 @@ func (s *Service) pass(ctx context.Context, j *job, u *url.URL, ix *Index, cues 
 	if len(todo) == 0 {
 		return nil
 	}
+	t0 := time.Now()
+	defer func() { j.live.took(time.Since(t0)) }()
 	clusters := make([][]byte, len(todo))
 	errs := make([]error, len(todo))
 	var wg sync.WaitGroup
@@ -526,6 +548,9 @@ func (s *Service) pass(ctx context.Context, j *job, u *url.URL, ix *Index, cues 
 		go func(i, c int) { // the fetcher's per-host cap limits how many run at once
 			defer wg.Done()
 			clusters[i], errs[i] = s.fetch.fetchKeyframe(ctx, u, ix, ix.Cues[c])
+			if errs[i] == nil {
+				j.live.at(ix.Cues[c].Sec)
+			}
 		}(i, c)
 	}
 	wg.Wait()
@@ -538,6 +563,7 @@ func (s *Service) pass(ctx context.Context, j *job, u *url.URL, ix *Index, cues 
 	s.mu.Lock()
 	j.done += got
 	s.mu.Unlock()
+	j.live.made(got)
 	if err == nil && got < len(todo) {
 		s.log.Info("scrub keyframes skipped", "key", j.key, "skipped", len(todo)-got)
 	}
@@ -834,4 +860,43 @@ func (s *Service) ServeStatus(w http.ResponseWriter, r *http.Request, key string
 		out["error"] = m.Error
 	}
 	writeJSON(w, http.StatusOK, out, 0)
+}
+
+// passStats lists a job's passes with the pictures already on disk counted done,
+// and the time each took on earlier runs. With no coarse set, the set is made in one pass.
+func passStats(old []PassStat, all, coarse []int, fine bool, jpg func(int) string) []PassStat {
+	took := map[string]int64{}
+	for _, p := range old {
+		took[p.Name] = p.TookMs
+	}
+	in := map[int]bool{}
+	for _, c := range coarse {
+		in[c] = true
+	}
+	var ps []PassStat
+	if len(coarse) > 0 {
+		ps = append(ps, PassStat{Name: "coarse", Total: len(coarse)})
+		if fine {
+			ps = append(ps, PassStat{Name: "fine", Total: len(all) - len(coarse)})
+		}
+	} else {
+		ps = append(ps, PassStat{Name: "all", Total: len(all)})
+	}
+	for _, c := range all {
+		if !exists(jpg(c)) {
+			continue
+		}
+		switch {
+		case len(coarse) == 0:
+			ps[0].Done++
+		case in[c]:
+			ps[0].Done++
+		case fine:
+			ps[1].Done++
+		}
+	}
+	for i := range ps {
+		ps[i].TookMs = took[ps[i].Name]
+	}
+	return ps
 }

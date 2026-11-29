@@ -52,7 +52,19 @@ type Job = {
   reusedFrom?: string;
   canAgain: boolean;
   updated: string;
+  name?: string;
+  fileBytes?: number;
+  durationS?: number;
+  tries?: number;
+  engine?: number;
+  created: string;
+  finished?: string;
+  passes?: Pass[];
+  readBps?: number;
+  picsPerS?: number;
+  posS?: number;
 };
+type Pass = { name: string; done: number; total: number; tookS: number; running?: boolean; etaS?: number };
 type ScrubReport = { running: number; queued: number; done: number; bytes: number; gpu: string; jobs: Job[] };
 type TV = { name: string; app?: string; address?: string; lastSeen: string; live: boolean };
 type Overview = {
@@ -86,6 +98,19 @@ const setName = (s: number) => (s >= 60 ? 'One a minute' : `Every ${s} s`);
 // a stream makes the one-a-minute set first (about 35 s), then fills in the fine set
 const passes = (j: Job) => (j.library || j.intervalS >= 60 ? setName(j.intervalS) : `One a minute, then every ${j.intervalS} s`);
 const stateName: Record<string, string> = { done: 'Done', queued: 'Queued', running: 'Running', partial: 'Running', failed: 'Failed', conflict: 'File changed', paused: 'Stopped', following: 'Same as another file' };
+const passName: Record<string, string> = { coarse: 'One a minute', fine: 'Fine set', all: 'Pictures' };
+/** 1:20:05 or 4:05: a time in the film. */
+const filmTime = (s: number) => {
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = Math.floor(s % 60);
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`;
+};
+/** 45 s, 3 min 05 s, 1 h 02 min: how long something took or has left. */
+const span = (s: number) => (s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s` : `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')} min`);
+const when = (at?: string) => (at && !at.startsWith('0001') ? new Date(at).toLocaleString() : '–');
+const passLine = (p: Pass) =>
+  [`${p.done.toLocaleString()} of ${p.total.toLocaleString()}`, p.total ? `${Math.floor((p.done * 100) / p.total)}%` : '', p.tookS ? `took ${span(p.tookS)}` : '', p.running ? (p.etaS ? `${span(p.etaS)} left` : 'working out time left') : '']
+    .filter(Boolean)
+    .join(' · ');
 const jobTitle = (j: Job) => j.title || (j.library ? 'Library file' : 'Stream') + ` ${j.key.slice(3, 11)}`;
 
 /* ---------- Scrub pictures ---------- */
@@ -155,13 +180,44 @@ export function Pictures() {
                   <div className="flex min-w-0 flex-col gap-3">
                     <FactList
                       facts={[
+                        { label: 'File', value: j.name || '–', title: j.name },
                         { label: 'Kind', value: j.library ? 'Library' : 'Stream' },
-                        { label: 'Pictures', value: `${passes(j)}${j.count ? ` · ${j.count.toLocaleString()}` : ''}` },
+                        { label: 'Size', value: bytes(j.fileBytes ?? 0) },
+                        { label: 'Length', value: j.durationS ? filmTime(j.durationS) : '–' },
                         { label: 'Source host', value: j.sourceHost || '–' },
+                        { label: 'State', value: `${stateName[j.state] ?? j.state}${j.tries && j.tries > 1 ? ` · try ${j.tries}` : ''}` },
+                        { label: 'Pictures', value: `${passes(j)}${j.count ? ` · ${j.count.toLocaleString()}` : ''}` },
+                        !!j.reusedFrom && { label: j.state === 'following' ? 'Following' : 'Reused from', value: (() => { const l = jobs.find((x) => x.key === j.reusedFrom); return l ? jobTitle(l) : j.reusedFrom; })() },
+                        { label: 'Started', value: when(j.created) },
+                        { label: 'Finished', value: when(j.finished) },
+                        { label: 'Took', value: j.tookS ? span(j.tookS) : j.state === 'done' ? (j.reusedFrom ? 'Reused another file' : '–') : '…' },
+                        { label: 'Engine', value: j.engine ? `v${j.engine}` : '–' },
                         { label: 'GPU', value: gpuName(q.data?.gpu ?? srv.data?.scrub?.hwaccel ?? 'none') },
-                        { label: 'Took', value: j.tookS ? `${j.tookS} s` : j.state === 'done' ? (j.reusedFrom ? 'Reused another file' : '–') : '…' },
                       ]}
                     />
+                    {!!j.passes?.length && (
+                      <FactList
+                        facts={j.passes.map((p) => ({
+                          label: passName[p.name] ?? p.name,
+                          title: passLine(p),
+                          value: (
+                            <div className="flex min-w-0 flex-col gap-1">
+                              <Progress value={p.total ? (p.done * 100) / p.total : 0} className="h-1.5" />
+                              <span className="truncate text-muted-foreground text-xs">{passLine(p)}</span>
+                            </div>
+                          ),
+                        }))}
+                      />
+                    )}
+                    {j.state === 'running' || j.state === 'partial' ? (
+                      <FactList
+                        facts={[
+                          { label: 'Read speed', value: j.readBps ? `${(j.readBps / 1e6).toFixed(1)} MB/s` : '–' },
+                          { label: 'Decode speed', value: j.picsPerS ? `${j.picsPerS.toFixed(1)} pictures/s` : '–' },
+                          { label: 'Position', value: j.posS ? `${filmTime(j.posS)}${j.durationS ? ` of ${filmTime(j.durationS)}` : ''}` : '–' },
+                        ]}
+                      />
+                    ) : null}
                     {j.error && <NoteLine icon={InfoIcon} title="Last try failed." note={j.error} />}
                     {(stop.error || again.error) && <NoteLine icon={InfoIcon} title="Not done." note={((stop.error || again.error) as Error).message} />}
                     <div className="flex gap-2">
