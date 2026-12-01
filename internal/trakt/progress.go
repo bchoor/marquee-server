@@ -204,13 +204,19 @@ func (t *Trakt) loadProgress(ctx context.Context) *Progress {
 // Pause saves where a film or episode was stopped (m.Progress, percent).
 // Progress 0 forgets it instead (Remove from Continue watching).
 func (t *Trakt) Pause(ctx context.Context, m Mark) (int, error) {
+	a, err := t.pause(ctx, m)
+	return a.code, err
+}
+
+// pause is Pause with Trakt's answer body, so a refusal can say why.
+func (t *Trakt) pause(ctx context.Context, m Mark) (answer, error) {
 	if !m.valid() || m.Progress == nil || *m.Progress < 0 || *m.Progress >= 100 || (m.Type == "series" && m.Episode < 1) {
-		return 0, ErrBad
+		return answer{}, ErrBad
 	}
 	if *m.Progress == 0 {
 		code, err := t.dropPlayback(ctx, m.key())
 		t.RefreshProgress()
-		return code, err
+		return answer{code: code}, err
 	}
 	body := map[string]any{"progress": *m.Progress}
 	if m.Type == "movie" {
@@ -223,7 +229,7 @@ func (t *Trakt) Pause(ctx context.Context, m Mark) (int, error) {
 	if err == nil && a.code < 300 {
 		t.RefreshProgress()
 	}
-	return a.code, err
+	return a, err
 }
 
 // dropPlayback deletes the paused spots of one id; 204 when there were none.

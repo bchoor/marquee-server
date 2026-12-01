@@ -3,7 +3,9 @@ package trakt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,7 +18,9 @@ import (
 // reports here every 10 s while it plays and at once on a pause or a stop; the server keeps the latest spot
 // of each film or episode and tells Trakt on a pause or a stop. A TV that goes quiet while playing (the app
 // crashed, the TV was switched off) is treated as paused after quietAfter, so its spot still reaches Trakt.
-// A spot Trakt did not take is tried again on the next check.
+// A spot Trakt could not take for now (network, 5xx, 429) is tried again on the next check; one Trakt
+// refused outright (any other 4xx: an episode Trakt does not have, a progress it will not keep) is dropped
+// with one log line, since sending it again can only be refused again.
 
 const (
 	quietAfter   = 60 * time.Second
@@ -229,14 +233,20 @@ func (t *Trakt) sendDue() {
 		m := j.m
 		pr := math.Min(j.progress, 99)
 		m.Progress = &pr
-		code, err := t.Pause(ctx, m)
+		a, err := t.pause(ctx, m)
 		cancel()
-		ok := err == nil && code < 300
-		if !ok {
-			t.log.Warn("trakt: spot not taken, trying again", "status", code, "err", err)
+		ok := err == nil && a.code < 300
+		refused := refusedForGood(a.code, err)
+		switch {
+		case refused:
+			t.log.Warn("trakt: spot refused, dropped", "title", j.k, "progress", pr, "status", a.code, "err", err, "trakt", traktError(a.body))
+		case !ok:
+			t.log.Warn("trakt: spot not taken, trying again", "title", j.k, "status", a.code, "err", err)
 		}
 		p.mu.Lock()
-		if s := p.now[j.k]; s != nil && s.at.Equal(j.at) && ok {
+		if s := p.now[j.k]; s != nil && refused {
+			delete(p.now, j.k) // a newer report of the title is a new spot and is sent afresh
+		} else if s != nil && s.at.Equal(j.at) && ok {
 			s.sent, s.due = j.progress, false
 			// a stopped or quiet title is done with; a paused one may play on
 			if s.state == "stopped" || s.state == "quiet" {
@@ -248,6 +258,27 @@ func (t *Trakt) sendDue() {
 	p.mu.Lock()
 	p.sending = false
 	p.mu.Unlock()
+}
+
+// refusedForGood is a Trakt answer that sending the same spot again cannot change: a body it rejects, or
+// a 4xx other than 401 (sign-in), 408 (timeout) and 429 (rate limit).
+func refusedForGood(code int, err error) bool {
+	if errors.Is(err, ErrBad) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	return code >= 400 && code < 500 && code != http.StatusUnauthorized && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
+}
+
+// traktError is the start of Trakt's error answer, for the log (Trakt answers with plain error text).
+func traktError(b []byte) string {
+	s := strings.TrimSpace(string(b))
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	return s
 }
 
 // Forget drops what the TVs reported for a title, every cut (it was finished or marked watched).
