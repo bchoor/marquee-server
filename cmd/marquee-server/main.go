@@ -20,6 +20,7 @@ import (
 	"github.com/bchoor/marquee-server/internal/radarr"
 	"github.com/bchoor/marquee-server/internal/scrub"
 	"github.com/bchoor/marquee-server/internal/settings"
+	"github.com/bchoor/marquee-server/internal/shared"
 	"github.com/bchoor/marquee-server/internal/trakt"
 	"github.com/bchoor/marquee-server/internal/tvs"
 	"github.com/bchoor/marquee-server/internal/usage"
@@ -107,6 +108,7 @@ func main() {
 			TVs:      tvs.Open(cfg.Data),
 			Grabs:    httpapi.OpenGrabs(cfg.Data),
 			Plugins:  ext,
+			Shared:   shared.Open(cfg.Data),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

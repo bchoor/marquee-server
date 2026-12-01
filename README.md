@@ -33,6 +33,9 @@ Status: skeleton plus library, TMDB and scores routes. The scrub engine is still
 | `POST /trakt/playing` | `{id,type,season,episode,progress,state,cut,ms,durationMs}` a TV report, every 10 s while it plays and at once on `paused` or `stopped`; the server sends the spot to Trakt on a pause or a stop, and for a TV that goes quiet while `playing` (crash, power off) after 60 s; a spot Trakt refused is tried again every 15 s |
 | `GET /trakt/ratings` | thumbs on films and whole shows: `{"ratings": {"tt…": "up" \| "down"}}`, from Trakt ratings (7-10 up, 1-4 down) |
 | `POST /trakt/ratings` | `{id,type,thumb}` sets thumbs up (Trakt 10), down (Trakt 1), or `thumb: ""` clears the rating |
+| `GET /household` / `PUT /household` | what every TV shares: `{traktClientId,traktClientSecret,mainName,profiles:[{name,avatar}],updatedAt}`; a PUT older than the held copy answers 409. The app calls Trakt itself; the server only keeps this copy for new TVs |
+| `GET /dead-sources` / `POST /dead-sources` | sources marked DOWN on any TV: `{"marks":{key:{at,dead}}}` (`dead: false` is a clear; the newer wins; a week kept) |
+| `GET /spots?profile=` / `POST /spots?profile=` | a profile's spot in each film or episode, per cut (`{id,cut,ms,durationMs,at}`), sent every 5 s while a TV plays; `ms: 0` forgets the title |
 | `GET /scrub/{fileKey}.bif` / `.json` | 404 until the scrub engine lands |
 | `GET /plugins` | configured plugins and whether each is up (empty list when none) |
 | `/plugins/{id}/{op}/...` | passed through to a plugin; see [docs/plugins.md](docs/plugins.md) |
@@ -40,7 +43,9 @@ Status: skeleton plus library, TMDB and scores routes. The scrub engine is still
 
 Library routes answer an empty list with `X-Server-Error` when the media server is down, and send `Cache-Control: private` (URLs carry the server key). Other headers: `X-Server-Cache`.
 
-Trakt routes serve one account per app profile: no `X-Marquee-Profile` header (or `main`) is the main account; any other profile name (lower-case letters, digits, dashes) has its own sign-in, rows and progress, kept in `<SERVER_DATA>/trakt/profile-<name>.json`.
+Trakt routes serve one account per app profile: no `X-Marquee-Profile` header (or `main`) is the main account; any other profile name (lower-case letters, digits, dashes) has its own sign-in, rows and progress, kept in `<SERVER_DATA>/trakt/profile-<name>.json`. (Newer apps call Trakt themselves; these routes stay for older ones.)
+
+What the TVs share (`/household`, `/dead-sources`, `/spots`) is kept in `<SERVER_DATA>` (mode 600). The household's Trakt client secret sits there like the server's other keys, so the server belongs on the home network only (or behind `SERVER_TOKEN`). It is never logged.
 
 With `SERVER_TOKEN` set, send `Authorization: Bearer <token>` or prefix the path with `/k/<token>/`. Never expose the server to the internet.
 

@@ -19,6 +19,7 @@ import (
 	"github.com/bchoor/marquee-server/internal/plugins"
 	"github.com/bchoor/marquee-server/internal/radarr"
 	"github.com/bchoor/marquee-server/internal/settings"
+	"github.com/bchoor/marquee-server/internal/shared"
 	"github.com/bchoor/marquee-server/internal/trakt"
 	"github.com/bchoor/marquee-server/internal/tvs"
 	"github.com/bchoor/marquee-server/internal/usage"
@@ -78,6 +79,8 @@ type Options struct {
 	Grabs    *Grabs // who asked for each download
 
 	Plugins *plugins.Host // nil when MARQUEE_PLUGINS is unset
+
+	Shared *shared.Store // what the TVs share: Trakt app keys and profiles, DOWN marks, spots
 }
 
 var fileKeyRE = regexp.MustCompile(`^(bt|fn|jf|em)-[A-Za-z0-9_-]{1,96}$`)
@@ -129,6 +132,13 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("POST /trakt/playing", s.traktPlaying)
 	mux.HandleFunc("GET /trakt/ratings", s.traktRatings)
 	mux.HandleFunc("POST /trakt/ratings", s.traktRate)
+
+	mux.HandleFunc("GET /household", s.household)
+	mux.HandleFunc("PUT /household", s.householdPut)
+	mux.HandleFunc("GET /dead-sources", s.deadSources)
+	mux.HandleFunc("POST /dead-sources", s.deadSourcesAdd)
+	mux.HandleFunc("GET /spots", s.spots)
+	mux.HandleFunc("POST /spots", s.spotsSet)
 
 	mux.HandleFunc("GET /plugins", s.pluginList)
 	mux.HandleFunc("/plugins/{id}/{op}", s.pluginCall)
