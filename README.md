@@ -10,7 +10,7 @@ The [Marquee](https://github.com/bchoor/marquee) TV app works on its own against
 
 The app talks to the server directly over plain HTTP routes; it is not a Stremio add-on. marquee-server never touches torrents, Usenet or indexers.
 
-Status: skeleton plus library, TMDB and scores routes.  `/server.json` reports a feature `true` only when this build implements it.
+Status: skeleton plus library, TMDB and scores routes. `/server.json` reports a feature `true` only when this build implements it.
 
 ## Routes
 
@@ -69,7 +69,6 @@ The admin page (Settings, Integrations) can set the keys and addresses too. It k
 | `MDBLIST_API_KEY`, `MDBLIST_DAILY_STOP` | unset, `900` | free key at mdblist.com Preferences: 1,000 requests a day |
 | `TRAKT_CLIENT_ID`, `TRAKT_CLIENT_SECRET` | unset | from trakt.tv/oauth/applications; the secret is optional (newer apps sign in without one). The sign-in is kept in `<data>/trakt/default.json` (mode 600) |
 | `SCRUB_ENABLED` | `true` | keep and serve the scrub pictures the TVs hand in |
-
 | `RADARR_URL`, `RADARR_API_KEY` | unset | downloads go through Radarr; its Connect, Webhook can call `POST /radarr/webhook` so the queue updates at once |
 | `MARQUEE_PLUGINS`, `MARQUEE_PLUGIN_TOKEN` | unset | content-source plugins, each its own HTTP service: `id=url,...`; see [docs/plugins.md](docs/plugins.md) and the reference [example plugin](examples/plugin-example/main.go) |
 

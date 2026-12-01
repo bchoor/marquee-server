@@ -38,6 +38,14 @@ func New(cfg config.Config, lib *mediaserver.Library, log *slog.Logger) (*Servic
 		return nil, err
 	}
 	s := &Service{log: log, st: store{root}, lib: lib}
+	// What an older server left of the sets it was still making: its work folders held the
+	// link to the file. Nothing uses them now.
+	for _, pat := range []string{"work", "partial.bif"} {
+		old, _ := filepath.Glob(filepath.Join(root, "*", "*", pat))
+		for _, p := range old {
+			os.RemoveAll(p)
+		}
+	}
 	for _, m := range s.sets() { // sets kept before titles were listed
 		if m.DurationMs > 0 && m.ReusedFrom == "" {
 			s.addTitle(m)
@@ -175,9 +183,12 @@ func (s *Service) Sets() httpapi.ScrubReport {
 // Clear removes every file's folder, and the list of titles. It reports how many it removed.
 func (s *Service) Clear() int {
 	n := 0
-	metas, _ := filepath.Glob(filepath.Join(s.st.root, "*", "*", "meta.json"))
-	for _, p := range metas {
-		if os.RemoveAll(filepath.Dir(p)) == nil {
+	dirs, _ := filepath.Glob(filepath.Join(s.st.root, "*", "*"))
+	for _, d := range dirs {
+		if filepath.Base(filepath.Dir(d)) == "titles" {
+			continue
+		}
+		if os.RemoveAll(d) == nil {
 			n++
 		}
 	}
