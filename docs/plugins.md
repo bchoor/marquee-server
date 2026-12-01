@@ -31,6 +31,7 @@ refusing a call to a plugin it thinks is down.
 |---|---|
 | `GET /plugins` | `{"api":1,"plugins":[{"id","up","error","manifest","checked"}]}` |
 | `ANY /plugins/{id}/{op}/{rest...}` | Passed to the plugin as `{op}/{rest...}` with the same method, query and body. `op` is one of `manifest`, `signin`, `catalog`, `stream`, `license`, `settings`; anything else is 404 at the host. |
+| `GET /plugins/{id}/stremio/manifest.json` (and `catalog/`, `meta/`, `stream/`) | The plugin as a Stremio add-on, built by the host from the contract below, so the app reuses its rows, title page and sources. Ids are `{id}:{item}`; an episode is `{id}:{series}:{season}:{episode}`. The stream carries `manifestType` and a `drm` object (`type`, `licenseUrl`, `licenseHeaders`) the player hands to its DRM session. An episode card in a row (Up next) stands for its series, with the episode's picture and `S{n} E{n}` name. |
 
 The host sends the plugin `X-Marquee-Client` (the TV's name) and
 `X-Marquee-Profile` (the app profile, when the app sends one). It never forwards

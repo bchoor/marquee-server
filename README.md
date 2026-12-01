@@ -36,6 +36,7 @@ Status: skeleton plus library, TMDB and scores routes. The scrub engine is still
 | `GET /scrub/{fileKey}.bif` / `.json` | 404 until the scrub engine lands |
 | `GET /plugins` | configured plugins and whether each is up (empty list when none) |
 | `/plugins/{id}/{op}/...` | passed through to a plugin; see [docs/plugins.md](docs/plugins.md) |
+| `GET /plugins/{id}/stremio/manifest.json` | the same plugin as a Stremio add-on (rows, meta, streams with DRM details) |
 
 Library routes answer an empty list with `X-Server-Error` when the media server is down, and send `Cache-Control: private` (URLs carry the server key). Other headers: `X-Server-Cache`.
 

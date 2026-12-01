@@ -144,6 +144,23 @@ func main() {
 		}
 		write(w, 200, map[string]any{"rows": rows})
 	})
+	mux.HandleFunc("GET /catalog/rows/{row}", func(w http.ResponseWriter, r *http.Request) {
+		if !signedIn(st, w) {
+			return
+		}
+		var items []Item
+		switch r.PathValue("row") {
+		case "shows":
+			items = []Item{series}
+		case "movies":
+			items = []Item{movie}
+		default:
+			write(w, 404, map[string]string{"error": "no such row"})
+			return
+		}
+		off, lim := page(r)
+		write(w, 200, map[string]any{"items": slice(items, off, lim), "total": len(items), "offset": off})
+	})
 	mux.HandleFunc("GET /catalog/series/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !signedIn(st, w) {
 			return
