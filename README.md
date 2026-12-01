@@ -35,6 +35,9 @@ Status: skeleton plus library, TMDB and scores routes. The scrub engine is still
 | `POST /trakt/ratings` | `{id,type,thumb}` sets thumbs up (Trakt 10), down (Trakt 1), or `thumb: ""` clears the rating |
 | `GET /scrub/{fileKey}.bif` / `.json` | 404 until the scrub engine lands |
 
+| `GET /plugins` | configured plugins and whether each is up (empty list when none) |
+| `/plugins/{id}/{op}/...` | passed through to a plugin; see [docs/plugins.md](docs/plugins.md) |
+
 Library routes answer an empty list with `X-Server-Error` when the media server is down, and send `Cache-Control: private` (URLs carry the server key). Other headers: `X-Server-Cache`.
 
 With `SERVER_TOKEN` set, send `Authorization: Bearer <token>` or prefix the path with `/k/<token>/`. Never expose the server to the internet.
@@ -64,6 +67,7 @@ The admin page (Settings, Integrations and Scrub pictures) can set the keys, add
 | `SCRUB_LAN_HOSTS` | unset | comma list of LAN hosts the server may fetch pictures from (a self-hosted add-on such as altmount), exact names only, no subdomains; every other private address stays refused |
 | `SCRUB_STREAMS`, `SCRUB_FINE` | `true`, `true` | pictures for streams (not only library files); the every-`SCRUB_INTERVAL_S` set after the one-a-minute set |
 | `RADARR_URL`, `RADARR_API_KEY` | unset | downloads go through Radarr; its Connect, Webhook can call `POST /radarr/webhook` so the queue updates at once |
+| `MARQUEE_PLUGINS`, `MARQUEE_PLUGIN_TOKEN` | unset | content-source plugins, each its own HTTP service: `id=url,...`; see [docs/plugins.md](docs/plugins.md) and the reference [example plugin](examples/plugin-example/main.go) |
 | `FFMPEG_PATH` | `/usr/lib/jellyfin-ffmpeg/ffmpeg` in the image | |
 
 ## Run

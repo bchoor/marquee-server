@@ -16,6 +16,7 @@ import (
 	"github.com/bchoor/marquee-server/internal/httpapi"
 	"github.com/bchoor/marquee-server/internal/mediaserver"
 	"github.com/bchoor/marquee-server/internal/meta"
+	"github.com/bchoor/marquee-server/internal/plugins"
 	"github.com/bchoor/marquee-server/internal/radarr"
 	"github.com/bchoor/marquee-server/internal/scrub"
 	"github.com/bchoor/marquee-server/internal/settings"
@@ -69,6 +70,13 @@ func main() {
 		go tr.Playing(ctx)
 	}
 
+	pluginList, err := plugins.Parse(cfg.Plugins)
+	if err != nil {
+		log.Error("MARQUEE_PLUGINS", "err", err) // the good entries still load
+	}
+	ext := plugins.New(pluginList, cfg.PluginToken, log)
+	go ext.Watch(ctx)
+
 	var scrubber httpapi.Scrubber
 	if cfg.ScrubEnabled && probe.FFmpeg != "" {
 		s, err := scrub.New(ctx, cfg, probe, lib, log)
@@ -96,6 +104,7 @@ func main() {
 			Settings: st,
 			TVs:      tvs.Open(cfg.Data),
 			Grabs:    httpapi.OpenGrabs(cfg.Data),
+			Plugins:  ext,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
