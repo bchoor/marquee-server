@@ -1,4 +1,4 @@
-// marquee-server admin page: Search, Discover and Downloads first (Bikram,
+// marquee-server admin page: Search, Discover and Downloads first (owner request,
 // 2026-11-28). Every answer comes from this server: person search and release
 // ranking live there once, shared with the TV app; this page only draws them.
 import {

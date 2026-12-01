@@ -171,7 +171,7 @@ func parse(title string, size int64) Release {
 	case rel.Res >= 720:
 		resTier = 1
 	}
-	// Bikram's order: resolution > DV/HDR > Atmos/TrueHD > ... > DTS last, then bigger
+	// Source order: resolution > DV/HDR > Atmos/TrueHD > ... > DTS last, then bigger
 	sound := map[string]int{"TrueHD Atmos": 9, "DD+ Atmos": 8, "TrueHD": 7, "DD+": 6, "DD": 5, "FLAC": 4, "AAC": 3, "": 2}[rel.Audio]
 	if rel.DTS {
 		sound = 0
