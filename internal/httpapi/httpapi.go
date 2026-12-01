@@ -69,7 +69,9 @@ type Options struct {
 	TMDB    *meta.TMDB
 	Ratings *meta.Ratings
 	Trakt   *trakt.Trakt
-	Radarr  *radarr.Client
+	// TraktProfiles holds the other profiles' Trakt accounts (nil without Trakt keys)
+	TraktProfiles *trakt.Profiles
+	Radarr        *radarr.Client
 
 	Settings *settings.Store // values set on the admin page
 	TVs      *tvs.Book

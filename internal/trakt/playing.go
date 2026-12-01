@@ -52,7 +52,14 @@ type CutSpot struct {
 
 const maxCuts = 2000
 
-func (t *Trakt) cutsFile() string { return filepath.Join(filepath.Dir(t.file), "spots.json") }
+// cutsFile is spots.json for the main account and spots-<profile>.json for a profile's.
+func (t *Trakt) cutsFile() string {
+	name := "spots.json"
+	if p, ok := strings.CutPrefix(filepath.Base(t.file), "profile-"); ok {
+		name = "spots-" + p
+	}
+	return filepath.Join(filepath.Dir(t.file), name)
+}
 
 // loadCuts reads the kept spots once (caller holds p.mu).
 func (t *Trakt) loadCuts() {

@@ -188,13 +188,17 @@ func New(clientID, secret, dataDir, version string, log *slog.Logger) *Trakt {
 		file: filepath.Join(dataDir, "trakt", "default.json"),
 		hc:   &http.Client{Timeout: 15 * time.Second},
 	}
+	t.loadToken()
+	return t
+}
+
+func (t *Trakt) loadToken() {
 	if b, err := os.ReadFile(t.file); err == nil {
 		var tk token
 		if json.Unmarshal(b, &tk) == nil && tk.Access != "" {
 			t.tok = &tk
 		}
 	}
-	return t
 }
 
 // SignedIn reports whether the account has a sign-in.

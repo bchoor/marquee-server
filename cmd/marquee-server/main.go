@@ -98,8 +98,10 @@ func main() {
 			TMDB:    tmdb,
 			Ratings: ratings,
 			Trakt:   tr,
-			Radarr:  radarr.New(cfg.RadarrURL, cfg.RadarrKey, log),
-			Scrub:   scrubber,
+
+			TraktProfiles: trakt.NewProfiles(ctx, cfg.TraktClientID, cfg.TraktClientSecret, cfg.Data, config.Version, log),
+			Radarr:        radarr.New(cfg.RadarrURL, cfg.RadarrKey, log),
+			Scrub:         scrubber,
 
 			Settings: st,
 			TVs:      tvs.Open(cfg.Data),

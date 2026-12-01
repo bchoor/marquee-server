@@ -39,6 +39,8 @@ Status: skeleton plus library, TMDB and scores routes. The scrub engine is still
 
 Library routes answer an empty list with `X-Server-Error` when the media server is down, and send `Cache-Control: private` (URLs carry the server key). Other headers: `X-Server-Cache`.
 
+Trakt routes serve one account per app profile: no `X-Marquee-Profile` header (or `main`) is the main account; any other profile name (lower-case letters, digits, dashes) has its own sign-in, rows and progress, kept in `<SERVER_DATA>/trakt/profile-<name>.json`.
+
 With `SERVER_TOKEN` set, send `Authorization: Bearer <token>` or prefix the path with `/k/<token>/`. Never expose the server to the internet.
 
 ## Environment
