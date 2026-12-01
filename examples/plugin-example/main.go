@@ -15,9 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"html"
-	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,13 +75,9 @@ type state struct {
 	settings map[string]string
 }
 
-func main() {
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	addr := os.Getenv("PLUGIN_LISTEN")
-	if addr == "" {
-		addr = ":8099"
-	}
-	token := os.Getenv("MARQUEE_PLUGIN_TOKEN") // must match the host's, when set
+// newMux is the whole plugin. serve.go runs it as an HTTP service; wasm.go
+// runs the same handlers inside marquee-server as a WebAssembly plugin.
+func newMux() *http.ServeMux {
 	st := &state{settings: map[string]string{"greeting": "Hello", "show_movie": "true"}}
 
 	mux := http.NewServeMux()
@@ -267,21 +261,7 @@ func main() {
 			html.EscapeString(st.get("greeting")) + "</p><p>A real plugin puts richer settings here, such as a curated list of shows.</p>"))
 	})
 
-	handler := http.Handler(mux)
-	if token != "" {
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("X-Marquee-Plugin-Token") != token {
-				write(w, 401, map[string]string{"error": "plugin token"})
-				return
-			}
-			mux.ServeHTTP(w, r)
-		})
-	}
-	log.Info("example plugin listening", "addr", addr)
-	if err := http.ListenAndServe(addr, handler); err != nil {
-		log.Error("listen", "err", err)
-		os.Exit(1)
-	}
+	return mux
 }
 
 func (s *state) get(k string) string {
