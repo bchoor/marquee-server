@@ -393,7 +393,7 @@ func (s *Service) runJob(ctx context.Context, j *job) {
 		m.Error = err.Error()
 		s.log.Warn("scrub try failed", "key", j.key, "host", m.SourceHost, "try", m.Tries, "err", err)
 		var conflict *sizeConflict
-		if errors.As(err, &conflict) || errors.Is(err, ErrNotMKV) || m.Tries >= maxTries {
+		if errors.As(err, &conflict) || errors.Is(err, ErrNotMKV) || errors.Is(err, ErrUnsupported) || m.Tries >= maxTries {
 			m.State, m.Finished = stFailed, time.Now().UTC()
 			if conflict != nil {
 				m.State = stConflict
@@ -581,6 +581,9 @@ func (s *Service) decodeSet(ctx context.Context, j *job, ix *Index, cues []int, 
 	}
 	defer os.RemoveAll(dec)
 	thin := filepath.Join(dec, "thin.mkv")
+	if ix.Kind == "mp4" {
+		thin = filepath.Join(dec, "thin."+ix.Codec)
+	}
 	if err := writeThin(thin, ix, clusters); err != nil {
 		return 0, err
 	}

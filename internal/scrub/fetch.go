@@ -3,6 +3,7 @@ package scrub
 import (
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -272,7 +273,8 @@ func (f *Fetcher) element(ctx context.Context, u *url.URL, off int64) ([]byte, e
 	return f.Get(ctx, u, off, off+int64(q)+s-1)
 }
 
-// ReadIndex reads the header, Info, Tracks and Cues of a remote MKV.
+// ReadIndex reads the keyframe index of a remote file: the header, Info, Tracks and Cues of
+// an MKV, or the moov box of an MP4.
 func (f *Fetcher) ReadIndex(ctx context.Context, u *url.URL, size int64) (*Index, error) {
 	n := int64(1 << 20)
 	if n > size {
@@ -282,11 +284,17 @@ func (f *Fetcher) ReadIndex(ctx context.Context, u *url.URL, size int64) (*Index
 	if err != nil {
 		return nil, err
 	}
+	if isMP4(head) {
+		return f.readMP4Index(ctx, u, size, head)
+	}
+	if len(head) < 4 || binary.BigEndian.Uint32(head) != idEBML {
+		return nil, fmt.Errorf("%w: not an MKV or MP4 file", ErrUnsupported)
+	}
 	ebmlEnd, segData, seek, err := headLayout(head)
 	if err != nil {
 		return nil, err
 	}
-	ix := &Index{Size: size, Head: append([]byte(nil), head[:ebmlEnd]...), SegData: int64(segData)}
+	ix := &Index{Kind: "mkv", Size: size, Head: append([]byte(nil), head[:ebmlEnd]...), SegData: int64(segData)}
 	if ix.Info, err = f.element(ctx, u, seek[idInfo]); err != nil {
 		return nil, err
 	}

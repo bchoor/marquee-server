@@ -148,10 +148,13 @@ type Cue struct {
 	Sec     float64
 	Cluster int64 // offset of the cluster from the Segment payload start
 	Rel     int64 // offset of the block within the cluster payload, -1 when absent
+	Pos     int64 // MP4: file offset of the keyframe sample
+	Len     int64 // MP4: size of the keyframe sample
 }
 
 // Index is what the engine needs from a file's header.
 type Index struct {
+	Kind      string // "mkv" or "mp4"
 	Size      int64
 	Head      []byte // EBML header element, copied into the thin file
 	SegData   int64  // file offset of the Segment payload
@@ -161,7 +164,9 @@ type Index struct {
 	Width     int
 	Height    int
 	HDR       bool   // PQ or HLG transfer: needs a tone map
-	Codec     string // the video track's CodecID, "V_MPEGH/ISO/HEVC"
+	Codec     string // the video track's CodecID, "V_MPEGH/ISO/HEVC"; MP4: "hevc" or "h264"
+	ParamSets []byte // MP4: the decoder config's parameter sets, Annex B
+	NALLen    int    // MP4: bytes of each NAL unit's length prefix
 	Cues      []Cue
 	DurationS float64
 }

@@ -16,7 +16,11 @@ const (
 
 // fetchKeyframe reads the cluster at cue c only as far as its first video keyframe block,
 // and returns a thin cluster holding the cluster Timecode and that block.
+// For an MP4 it returns the keyframe sample as Annex B (fetchSample).
 func (f *Fetcher) fetchKeyframe(ctx context.Context, u *url.URL, ix *Index, c Cue) ([]byte, error) {
+	if ix.Kind == "mp4" {
+		return f.fetchSample(ctx, u, ix, c)
+	}
 	at := ix.SegData + c.Cluster
 	if c.Cluster < 0 || at < 0 || at >= ix.Size || c.Rel > blockCap {
 		return nil, fmt.Errorf("%w: cue position outside the file", ErrNotMKV)
@@ -127,16 +131,19 @@ func thinCluster(timecode, block []byte) []byte {
 }
 
 // writeThin writes header + a Segment of unknown size + Info + Tracks + the clusters in order.
+// For an MP4 the pieces are already Annex B, and the thin file is just them in order.
 func writeThin(path string, ix *Index, clusters [][]byte) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	w := bufio.NewWriterSize(f, 1<<20)
-	w.Write(ix.Head)
-	w.Write([]byte{0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF})
-	w.Write(ix.Info)
-	w.Write(ix.Tracks)
+	if ix.Kind != "mp4" {
+		w.Write(ix.Head)
+		w.Write([]byte{0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF})
+		w.Write(ix.Info)
+		w.Write(ix.Tracks)
+	}
 	for _, c := range clusters {
 		w.Write(c)
 	}

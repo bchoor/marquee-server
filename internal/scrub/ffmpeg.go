@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Decoder turns a thin MKV into one JPEG per cluster, in order, in one ffmpeg run.
+// Decoder turns a thin MKV (or an MP4's thin Annex-B stream) into one JPEG per cluster, in order, in one ffmpeg run.
 type Decoder struct {
 	FFmpeg string // path to jellyfin-ffmpeg
 	Device string // VAAPI render node
@@ -59,6 +59,10 @@ func (g *gpuFallback) Error() string { return "GPU could not decode " + g.codec 
 func (d *Decoder) run(ctx context.Context, ix *Index, thin, outDir string, vaapi bool) error {
 	h := strconv.Itoa(d.height(ix))
 	w := strconv.Itoa(d.Width)
+	var in []string // an MP4's thin file is a raw elementary stream: name its format
+	if ix.Kind == "mp4" {
+		in = []string{"-f", ix.Codec}
+	}
 	var args []string
 	if vaapi {
 		vf := "scale_vaapi=w=" + w + ":h=" + h + ":format=nv12"
@@ -66,16 +70,17 @@ func (d *Decoder) run(ctx context.Context, ix *Index, thin, outDir string, vaapi
 			vf = "scale_vaapi=w=" + w + ":h=" + h + ":format=p010,tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709"
 		}
 		args = []string{"-v", "error", "-init_hw_device", "vaapi=va:" + d.Device, "-filter_hw_device", "va",
-			"-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi", "-i", thin, "-map", "0:v:0", "-an", "-sn",
-			"-fps_mode", "passthrough", "-vf", vf, "-c:v", "mjpeg_vaapi", "-global_quality", "85"}
+			"-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi"}
+		args = append(append(args, in...), "-i", thin, "-map", "0:v:0", "-an", "-sn",
+			"-fps_mode", "passthrough", "-vf", vf, "-c:v", "mjpeg_vaapi", "-global_quality", "85")
 	} else {
 		vf := "scale=" + w + ":" + h + ":flags=bilinear,format=yuvj420p"
 		if ix.HDR {
 			// jellyfin-ffmpeg's CPU tone map; colours follow the VAAPI path closely enough for scrubbing
 			vf = "scale=" + w + ":" + h + ":flags=bilinear,format=yuv420p10le,tonemapx=tonemap=bt2390:t=bt709:m=bt709:p=bt709:format=yuv420p,format=yuvj420p"
 		}
-		args = []string{"-v", "error", "-threads", "2", "-i", thin, "-map", "0:v:0", "-an", "-sn",
-			"-fps_mode", "passthrough", "-vf", vf, "-q:v", "4"}
+		args = append(append([]string{"-v", "error", "-threads", "2"}, in...), "-i", thin, "-map", "0:v:0", "-an", "-sn",
+			"-fps_mode", "passthrough", "-vf", vf, "-q:v", "4")
 	}
 	args = append(args, "-y", filepath.Join(outDir, "%05d.jpg"))
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
