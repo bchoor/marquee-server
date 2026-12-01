@@ -227,6 +227,12 @@ func (h *Host) Serve(w http.ResponseWriter, r *http.Request, id, op, rest string
 			return
 		}
 	}
+	for _, seg := range strings.Split(rest, "/") {
+		if seg == ".." || seg == "." || strings.Contains(seg, "\\") {
+			jsonError(w, http.StatusBadRequest, "bad plugin path")
+			return
+		}
+	}
 	r2 := r.Clone(r.Context())
 	r2.URL.Path = "/" + op
 	if rest != "" {
