@@ -186,7 +186,8 @@ func (h *Host) preview(p *plugin, it item) map[string]any {
 		return map[string]any{
 			"id": p.id + ":" + it.SeriesID, "type": "series", "name": it.SeriesTitle,
 			"poster": first(it.Poster, it.Still), "background": it.Still, "description": desc,
-			"releaseInfo": it.AirDate,
+			"releaseInfo": it.AirDate, "posterShape": "landscape",
+			"behaviorHints": map[string]any{"defaultVideoId": fmt.Sprintf("%s:%s:%d:%d", p.id, it.SeriesID, it.Season, it.Episode)},
 		}
 	}
 	typ := "series"
