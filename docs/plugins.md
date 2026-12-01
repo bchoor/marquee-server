@@ -108,11 +108,14 @@ Image URLs must load without a token, because the TV fetches them directly.
 {"manifest_url":"https://...mpd","manifest_type":"dash|hls",
  "headers":{"User-Agent":"..."},
  "drm":{"type":"widevine","license_url":"https://...","license_headers":{}},
+ "subtitles":[{"url":"https://...vtt","lang":"en","label":"English"}],
  "resume_s":0,"live":false}
 ```
 
 `drm` is null for clear streams. `headers` are sent with every manifest and
-segment request.
+segment request. `subtitles` is optional: side-loaded WebVTT files for a
+stream whose manifest carries no text tracks. The host passes them on as the
+Stremio stream's `subtitles`, and never logs their URLs.
 
 Optional, `POST /stream/progress` with
 `{"series","season","episode","ms","duration_ms"}`: the app reports where an

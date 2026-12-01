@@ -318,6 +318,11 @@ func (h *Host) stStream(r *http.Request, p *plugin, full string) (any, error) {
 			LicenseURL     string            `json:"license_url"`
 			LicenseHeaders map[string]string `json:"license_headers"`
 		} `json:"drm"`
+		Subtitles []struct {
+			URL   string `json:"url"`
+			Lang  string `json:"lang"`
+			Label string `json:"label"`
+		} `json:"subtitles"`
 	}
 	if err := h.call(r.Context(), p, r, "/stream/"+url.PathEscape(itemID)+q, &st); err != nil {
 		return nil, err
@@ -335,6 +340,17 @@ func (h *Host) stStream(r *http.Request, p *plugin, full string) (any, error) {
 	}
 	if st.DRM != nil {
 		s["drm"] = map[string]any{"type": st.DRM.Type, "licenseUrl": st.DRM.LicenseURL, "licenseHeaders": st.DRM.LicenseHeaders}
+	}
+	// side-loaded subtitles, for streams whose manifest carries none
+	var subs []map[string]any
+	for i, sub := range st.Subtitles {
+		if sub.URL == "" {
+			continue
+		}
+		subs = append(subs, map[string]any{"id": fmt.Sprintf("%s-%d", p.id, i), "url": sub.URL, "lang": sub.Lang, "label": first(sub.Label, sub.Lang)})
+	}
+	if len(subs) > 0 {
+		s["subtitles"] = subs
 	}
 	return map[string]any{"streams": []any{s}}, nil
 }
