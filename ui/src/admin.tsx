@@ -624,6 +624,7 @@ type PluginCheck = {
   update_of?: string;
   new_hosts: string[];
   new_secrets: string[];
+  warnings?: string[];
   manifest: { id: string; name: string; version: string; allowed_hosts?: string[]; secrets?: { id: string; label?: string }[] };
 };
 type PluginSecret = { id: string; label?: string; set: boolean; from: string; env: string };
@@ -662,7 +663,8 @@ function useInstall() {
   };
   const install = async (confirmNew: boolean) => {
     if (!check) return;
-    if (check.update_of && !confirmNew && (check.new_hosts.length || check.new_secrets.length)) {
+    const asksMore = check.update_of && (check.new_hosts.length || check.new_secrets.length);
+    if (!confirmNew && (asksMore || check.warnings?.length)) {
       moreRef.current = true;
       setMore(true);
       return;
@@ -695,11 +697,15 @@ function useInstall() {
           }
         }}
         destructive={false}
-        title="This update asks for more"
-        description={[check.new_hosts.length && `New hosts: ${check.new_hosts.join(', ')}`, check.new_secrets.length && `New secrets: ${check.new_secrets.join(', ')}`]
+        title={check.update_of ? 'This update asks for more' : 'Check before installing'}
+        description={[
+          ...(check.warnings ?? []).map((w) => `Note: ${w}`),
+          check.update_of && check.new_hosts.length && `New hosts: ${check.new_hosts.join(', ')}`,
+          check.update_of && check.new_secrets.length && `New secrets: ${check.new_secrets.join(', ')}`,
+        ]
           .filter(Boolean)
           .join('. ')}
-        action="Allow and update"
+        action={check.update_of ? 'Allow and update' : 'Install anyway'}
         onConfirm={() => install(true)}
         problem={(e) => (e as Error).message}
       />

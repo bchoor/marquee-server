@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,16 +33,17 @@ import (
 
 // Entry is one installed wasm plugin in registry.json.
 type Entry struct {
-	ID             string    `json:"id"`
-	Source         string    `json:"source"` // URL, file:// path, or "upload"
-	Version        string    `json:"version"`
-	SHA256         string    `json:"sha256"`
-	Enabled        bool      `json:"enabled"`
-	GrantedHosts   []string  `json:"granted_hosts"`
-	GrantedSecrets []string  `json:"granted_secrets"`
-	InstalledAt    time.Time `json:"installed_at"`
-	FromConfig     bool      `json:"from_config,omitempty"` // listed in MARQUEE_PLUGINS
-	Prev           *Prev     `json:"prev,omitempty"`
+	ID             string            `json:"id"`
+	Source         string            `json:"source"` // URL, file:// path, or "upload"
+	Version        string            `json:"version"`
+	SHA256         string            `json:"sha256"`
+	Enabled        bool              `json:"enabled"`
+	GrantedHosts   []string          `json:"granted_hosts"`
+	GrantedSecrets []string          `json:"granted_secrets"`
+	InstalledAt    time.Time         `json:"installed_at"`
+	FromConfig     bool              `json:"from_config,omitempty"`   // listed in MARQUEE_PLUGINS
+	Labels         map[string]string `json:"secret_labels,omitempty"` // secret id to label, for the admin page while the plugin is off
+	Prev           *Prev             `json:"prev,omitempty"`
 }
 
 // Prev is the version rollback goes back to.
@@ -61,6 +63,9 @@ type Check struct {
 	NewHosts   []string      `json:"new_hosts"`           // hosts not granted before (all of them for a new plugin)
 	NewSecrets []string      `json:"new_secrets"`
 	Source     string        `json:"source"`
+	// Warnings need the second confirm: the source changed, or a new
+	// install takes over the store and secrets a removed plugin left.
+	Warnings []string `json:"warnings"`
 }
 
 type registry struct {
@@ -69,14 +74,18 @@ type registry struct {
 	e   map[string]*Entry
 }
 
-func openRegistry(dir string) *registry {
+func openRegistry(dir string, log *slog.Logger) *registry {
 	r := &registry{dir: dir, e: map[string]*Entry{}}
 	if dir == "" {
 		return r
 	}
 	var list []*Entry
-	if b, err := os.ReadFile(filepath.Join(dir, "registry.json")); err == nil {
-		_ = json.Unmarshal(b, &list)
+	path := filepath.Join(dir, "registry.json")
+	if b, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(b, &list); err != nil {
+			list = nil
+			moveAside(path, log)
+		}
 	}
 	for _, e := range list {
 		if idRE.MatchString(e.ID) {
@@ -134,7 +143,8 @@ func (h *Host) fetch(ctx context.Context, source string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if h.fetchToken != "" && (u.Hostname() == "github.com" || strings.HasSuffix(u.Hostname(), ".github.com") || u.Hostname() == "objects.githubusercontent.com") {
+		// the token goes to GitHub only, and only over https
+		if h.fetchToken != "" && u.Scheme == "https" && (u.Hostname() == "github.com" || strings.HasSuffix(u.Hostname(), ".github.com") || u.Hostname() == "objects.githubusercontent.com") {
 			req.Header.Set("Authorization", "Bearer "+h.fetchToken)
 			if u.Hostname() == "api.github.com" {
 				req.Header.Set("Accept", "application/octet-stream")
@@ -195,21 +205,66 @@ func (h *Host) CheckBytes(ctx context.Context, b []byte, source string) (*Check,
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256hex(b)
-	if err := writeFileAtomic(filepath.Join(h.dir, ".staging", sum+".wasm"), b, 0o600); err != nil {
-		return nil, errors.New("could not stage the file")
-	}
-	c := &Check{Staged: sum, SHA256: sum, Manifest: m, Source: source}
 	if p := h.get(m.ID); p != nil && p.kind == kindHTTP {
 		return nil, fmt.Errorf("id %q is already used by an HTTP plugin", m.ID)
 	}
+	sum := sha256hex(b)
+	staging := filepath.Join(h.dir, ".staging")
+	pruneStaging(staging)
+	if err := writeFileAtomic(filepath.Join(staging, sum+".wasm"), b, 0o600); err != nil {
+		return nil, errors.New("could not stage the file")
+	}
+	c := &Check{Staged: sum, SHA256: sum, Manifest: m, Source: source}
 	var hosts, secrets []string
 	if e := h.reg.get(m.ID); e != nil {
 		c.UpdateOf, hosts, secrets = e.Version, e.GrantedHosts, e.GrantedSecrets
 	}
 	c.NewHosts = missing(m.AllowedHosts, hosts)
 	c.NewSecrets = missing(secretIDs(m), secrets)
+	c.Warnings = h.warnings(m.ID, source)
 	return c, nil
+}
+
+// warnings are what the admin must see before an install that could hand one
+// plugin's data to another: a different source, or data a removed plugin left.
+func (h *Host) warnings(id, source string) []string {
+	out := []string{}
+	if e := h.reg.get(id); e != nil {
+		if e.Source != source {
+			out = append(out, "it comes from a different source than the installed version ("+describeSource(e.Source)+")")
+		}
+		return out
+	}
+	for _, f := range []string{"kv.json", "secrets.json"} {
+		if _, err := os.Stat(filepath.Join(h.pluginDir(id), f)); err == nil {
+			out = append(out, "it takes over the saved data and secrets a removed plugin with this id left")
+			break
+		}
+	}
+	return out
+}
+
+// describeSource names a source without its path or query, which can hold tokens.
+func describeSource(s string) string {
+	if s == "upload" || s == "" {
+		return "an uploaded file"
+	}
+	if u, err := url.Parse(s); err == nil && u.Scheme == "file" {
+		return "a file on the server"
+	} else if err == nil && u.Host != "" {
+		return u.Hostname()
+	}
+	return "another source"
+}
+
+// pruneStaging drops checked files that were never installed, after an hour.
+func pruneStaging(dir string) {
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		if i, err := e.Info(); err == nil && time.Since(i.ModTime()) > time.Hour {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 func missing(want, have []string) []string {
@@ -231,8 +286,8 @@ func secretIDs(m *WasmManifest) []string {
 }
 
 // ErrConfirm means an update asks for hosts or secrets not granted before,
-// and the admin has not confirmed them yet.
-var ErrConfirm = errors.New("this update asks for new permissions: confirm them")
+// or the install has warnings, and the admin has not confirmed them yet.
+var ErrConfirm = errors.New("this install needs a second confirm")
 
 // Install makes a staged plugin live. An update that asks for hosts or
 // secrets not granted before needs confirmNew. The running version keeps
@@ -260,7 +315,8 @@ func (h *Host) install(ctx context.Context, b []byte, source string, confirmNew,
 		return nil, fmt.Errorf("id %q is already used by an HTTP plugin", m.ID)
 	}
 	old := h.reg.get(m.ID)
-	if old != nil && !confirmNew && (len(missing(m.AllowedHosts, old.GrantedHosts)) > 0 || len(missing(secretIDs(m), old.GrantedSecrets)) > 0) {
+	if !confirmNew && (len(h.warnings(m.ID, source)) > 0 ||
+		old != nil && (len(missing(m.AllowedHosts, old.GrantedHosts)) > 0 || len(missing(secretIDs(m), old.GrantedSecrets)) > 0)) {
 		return nil, ErrConfirm
 	}
 	dir := h.pluginDir(m.ID)
@@ -287,7 +343,7 @@ func (h *Host) install(ctx context.Context, b []byte, source string, confirmNew,
 	e := &Entry{
 		ID: m.ID, Source: source, Version: m.Version, SHA256: w.sha, Enabled: true,
 		GrantedHosts: m.AllowedHosts, GrantedSecrets: secretIDs(m), InstalledAt: time.Now().UTC(),
-		FromConfig: fromConfig || (old != nil && old.FromConfig),
+		FromConfig: fromConfig || (old != nil && old.FromConfig), Labels: secretLabels(m),
 	}
 	if old != nil {
 		e.Enabled = old.Enabled
@@ -324,11 +380,15 @@ func (h *Host) Rollback(ctx context.Context, id string) (*Entry, error) {
 	if err != nil {
 		return nil, errors.New("the earlier version's file is missing")
 	}
+	if sha256hex(prev) != e.Prev.SHA256 {
+		return nil, errors.New("the earlier version's file does not match the registry: install it again instead")
+	}
 	cur, _ := os.ReadFile(curPath)
 	w, err := h.rt.compile(ctx, id, dir, prev, h.secret)
 	if err != nil {
 		return nil, err
 	}
+	w.allowed = e.Prev.GrantedHosts // what the admin granted that version, whatever the file says
 	if err := writeFileAtomic(curPath, prev, 0o600); err != nil {
 		w.close()
 		return nil, err
@@ -339,7 +399,7 @@ func (h *Host) Rollback(ctx context.Context, id string) (*Entry, error) {
 	ne := *e
 	ne.Version, ne.SHA256, ne.GrantedHosts, ne.GrantedSecrets = e.Prev.Version, e.Prev.SHA256, e.Prev.GrantedHosts, e.Prev.GrantedSecrets
 	ne.Prev = &Prev{Version: e.Version, SHA256: e.SHA256, GrantedHosts: e.GrantedHosts, GrantedSecrets: e.GrantedSecrets}
-	ne.InstalledAt = time.Now().UTC()
+	ne.InstalledAt, ne.Labels = time.Now().UTC(), secretLabels(w.man)
 	h.reg.mu.Lock()
 	h.reg.e[id] = &ne
 	err = h.reg.save()
@@ -355,6 +415,8 @@ func (h *Host) Rollback(ctx context.Context, id string) (*Entry, error) {
 
 // SetEnabled turns a wasm plugin on or off. Off answers 404 everywhere.
 func (h *Host) SetEnabled(id string, on bool) error {
+	h.installMu.Lock()
+	defer h.installMu.Unlock()
 	h.reg.mu.Lock()
 	e := h.reg.e[id]
 	if e == nil {
@@ -368,12 +430,8 @@ func (h *Host) SetEnabled(id string, on bool) error {
 		return err
 	}
 	if p := h.get(id); p != nil {
-		p.mu.Lock()
-		p.disabled = !on
-		p.mu.Unlock()
-		if on {
-			h.check(context.Background(), p)
-		}
+		p.setEnabled(h.ctx, on) // off also stops its tick
+		h.check(h.ctx, p)
 	}
 	return nil
 }
@@ -399,9 +457,12 @@ func (h *Host) Remove(id string, dropData bool) error {
 	delete(h.plugins, id)
 	h.mu.Unlock()
 	if p != nil {
-		p.setWasm(nil)
+		p.setWasm(h.ctx, nil, false)
 	}
 	dir := h.pluginDir(id)
+	if dropData {
+		h.rt.dropKV(filepath.Join(dir, "kv.json")) // calls still finishing must not write it back
+	}
 	_ = os.Remove(filepath.Join(dir, "plugin.wasm"))
 	_ = os.Remove(filepath.Join(dir, "plugin.prev.wasm"))
 	if dropData {
@@ -425,7 +486,7 @@ func (h *Host) Entries() []Entry {
 /* ---------- secrets ---------- */
 
 // secret is the value a plugin's mq_secret gets: the environment
-// (MARQUEE_PLUGIN_<ID>_<SECRET>, rendered from BWS) wins over a value typed
+// (MARQUEE_PLUGIN_<ID>__<SECRET>, rendered from BWS) wins over a value typed
 // on the admin page.
 func (h *Host) secret(id, name string) string {
 	if v := os.Getenv(secretEnv(id, name)); v != "" {
@@ -434,9 +495,22 @@ func (h *Host) secret(id, name string) string {
 	return h.adminSecrets(id)[name]
 }
 
+// secretEnv is the variable a secret is read from. Ids hold no "_" and
+// secret names never hold "__", so the double underscore splits the two
+// unambiguously: plugin foo-bar's token and plugin foo's bar_token differ
+// (MARQUEE_PLUGIN_FOO_BAR__TOKEN, MARQUEE_PLUGIN_FOO__BAR_TOKEN).
 func secretEnv(id, name string) string {
-	up := func(s string) string { return strings.ToUpper(strings.ReplaceAll(s, "-", "_")) }
-	return "MARQUEE_PLUGIN_" + up(id) + "_" + up(name)
+	return "MARQUEE_PLUGIN_" + envPart(id) + "__" + envPart(name)
+}
+
+func envPart(s string) string { return strings.ToUpper(strings.ReplaceAll(s, "-", "_")) }
+
+func secretLabels(m *WasmManifest) map[string]string {
+	out := map[string]string{}
+	for _, s := range m.Secrets {
+		out[s.ID] = s.Label
+	}
+	return out
 }
 
 func (h *Host) adminSecrets(id string) map[string]string {
@@ -444,22 +518,48 @@ func (h *Host) adminSecrets(id string) map[string]string {
 	if h.dir == "" {
 		return m
 	}
-	if b, err := os.ReadFile(filepath.Join(h.pluginDir(id), "secrets.json")); err == nil {
-		_ = json.Unmarshal(b, &m)
+	path := filepath.Join(h.pluginDir(id), "secrets.json")
+	if b, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(b, &m); err != nil {
+			m = map[string]string{}
+			moveAside(path, h.log)
+		}
 	}
 	return m
+}
+
+// declared is the secrets a plugin may read: from the running module, or
+// from the registry while it is off or would not load.
+func (h *Host) declared(id string) ([]SecretDecl, error) {
+	if p := h.get(id); p != nil {
+		p.mu.Lock()
+		w := p.wasm
+		p.mu.Unlock()
+		if w != nil {
+			return w.man.Secrets, nil
+		}
+	}
+	e := h.reg.get(id)
+	if e == nil {
+		return nil, errors.New("no installed plugin " + safe(id))
+	}
+	out := make([]SecretDecl, 0, len(e.GrantedSecrets))
+	for _, s := range e.GrantedSecrets {
+		out = append(out, SecretDecl{ID: s, Label: e.Labels[s]})
+	}
+	return out, nil
 }
 
 // SecretState says, per declared secret, whether it is set and where from.
 // Values never leave the server.
 func (h *Host) SecretState(id string) ([]map[string]any, error) {
-	p := h.get(id)
-	if p == nil || p.wasmPlugin() == nil {
-		return nil, errors.New("no running wasm plugin " + safe(id))
+	decl, err := h.declared(id)
+	if err != nil {
+		return nil, err
 	}
 	admin := h.adminSecrets(id)
 	out := []map[string]any{}
-	for _, s := range p.wasmPlugin().man.Secrets {
+	for _, s := range decl {
 		from := ""
 		switch {
 		case os.Getenv(secretEnv(id, s.ID)) != "":
@@ -474,11 +574,11 @@ func (h *Host) SecretState(id string) ([]map[string]any, error) {
 
 // SetSecret stores (or, with "", clears) a secret typed on the admin page.
 func (h *Host) SetSecret(id, name, value string) error {
-	p := h.get(id)
-	if p == nil || p.wasmPlugin() == nil {
-		return errors.New("no running wasm plugin " + safe(id))
+	decl, err := h.declared(id)
+	if err != nil {
+		return err
 	}
-	if !slices.Contains(secretIDs(p.wasmPlugin().man), name) {
+	if !slices.ContainsFunc(decl, func(s SecretDecl) bool { return s.ID == name }) {
 		return errors.New("the plugin does not declare secret " + safe(name))
 	}
 	h.secMu.Lock()
@@ -511,27 +611,46 @@ func (h *Host) loadInstalled(ctx context.Context, fromConfig map[string]string) 
 		if e != nil && e.SHA256 == sha256hex(b) {
 			continue
 		}
-		if _, err := h.install(ctx, b, src, true, true, nil); err != nil {
+		ne, err := h.install(ctx, b, src, true, true, nil)
+		if err != nil {
 			h.log.Error("plugin from MARQUEE_PLUGINS", "id", id, "err", err)
+			continue
+		}
+		if ne.ID != id {
+			h.log.Warn("MARQUEE_PLUGINS id differs from the manifest id: use the manifest id", "listed", id, "manifest", ne.ID)
 		}
 	}
 	for _, e := range h.Entries() {
-		if h.get(e.ID) != nil {
-			continue // just installed above
-		}
-		start := time.Now()
-		b, err := os.ReadFile(filepath.Join(h.pluginDir(e.ID), "plugin.wasm"))
-		if err != nil {
-			h.log.Error("plugin file missing", "id", e.ID)
-			continue
-		}
-		w, err := h.rt.compile(ctx, e.ID, h.pluginDir(e.ID), b, h.secret)
-		if err != nil {
-			h.log.Error("plugin would not load", "id", e.ID, "err", err)
-			continue
-		}
-		w.allowed = e.GrantedHosts // only what the admin granted, whatever the file now says
-		h.swap(e.ID, w, e.Enabled)
-		h.log.Info("plugin loaded", "id", e.ID, "version", e.Version, "ms", time.Since(start).Milliseconds())
+		h.loadOne(ctx, e.ID)
 	}
+}
+
+// loadOne starts an installed plugin that is not running yet. It holds
+// installMu and reads the entry again, so an install, rollback or remove made
+// from the admin page while the server was starting is never undone.
+func (h *Host) loadOne(ctx context.Context, id string) {
+	h.installMu.Lock()
+	defer h.installMu.Unlock()
+	e := h.reg.get(id)
+	if e == nil || h.get(id) != nil {
+		return // removed, or installed meanwhile
+	}
+	start := time.Now()
+	b, err := os.ReadFile(filepath.Join(h.pluginDir(id), "plugin.wasm"))
+	if err != nil {
+		h.log.Error("plugin file missing", "id", id)
+		return
+	}
+	if sha256hex(b) != e.SHA256 {
+		h.log.Error("plugin file does not match the registry: not loaded", "id", id)
+		return
+	}
+	w, err := h.rt.compile(ctx, id, h.pluginDir(id), b, h.secret)
+	if err != nil {
+		h.log.Error("plugin would not load", "id", id, "err", err)
+		return
+	}
+	w.allowed = e.GrantedHosts // only what the admin granted, whatever the file now says
+	h.swap(id, w, e.Enabled)
+	h.log.Info("plugin loaded", "id", id, "version", e.Version, "ms", time.Since(start).Milliseconds())
 }

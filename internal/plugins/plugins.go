@@ -87,19 +87,34 @@ func (p *plugin) wasmPlugin() *wasmPlugin {
 	return p.wasm
 }
 
-// setWasm swaps in a new module (nil to unload); the old one is freed once
+// setWasm puts a module (nil to unload) and its on/off state in place in one
+// step, and runs its tick only while it is on. The old module is freed once
 // calls already running on it are done with their instance.
-func (p *plugin) setWasm(w *wasmPlugin) {
+func (p *plugin) setWasm(ctx context.Context, w *wasmPlugin, enabled bool) {
 	p.mu.Lock()
-	old, stop := p.wasm, p.stopTick
-	p.wasm, p.stopTick = w, nil
-	p.mu.Unlock()
-	if stop != nil {
-		stop()
+	old := p.wasm
+	if p.stopTick != nil {
+		p.stopTick()
+		p.stopTick = nil
 	}
+	p.wasm, p.disabled = w, !enabled
+	if w != nil && enabled {
+		tctx, cancel := context.WithCancel(ctx)
+		p.stopTick = cancel
+		go w.tick(tctx)
+	}
+	p.mu.Unlock()
 	if old != nil && old != w {
 		go func() { time.Sleep(time.Duration(maxCallS) * time.Second); old.close() }()
 	}
+}
+
+// setEnabled turns the loaded module on or off; the caller holds installMu.
+func (p *plugin) setEnabled(ctx context.Context, on bool) {
+	p.mu.Lock()
+	w := p.wasm
+	p.mu.Unlock()
+	p.setWasm(ctx, w, on)
 }
 
 // Host holds the configured plugins.
@@ -177,7 +192,7 @@ func New(ctx context.Context, o Options) *Host {
 		h.dir = filepath.Join(o.Data, "plugins")
 	}
 	h.rt = newRuntime(h.dir, o.Log)
-	h.reg = openRegistry(h.dir)
+	h.reg = openRegistry(h.dir, o.Log)
 	wasmCfg := map[string]string{}
 	for id, base := range o.List {
 		if isWasm(base) {
@@ -220,7 +235,7 @@ func (h *Host) all() []*plugin {
 }
 
 // swap puts a freshly compiled wasm plugin in place, creating its entry the
-// first time, and starts its tick.
+// first time; the caller holds installMu.
 func (h *Host) swap(id string, w *wasmPlugin, enabled bool) {
 	h.mu.Lock()
 	p := h.plugins[id]
@@ -231,13 +246,7 @@ func (h *Host) swap(id string, w *wasmPlugin, enabled bool) {
 		h.plugins[id] = p
 	}
 	h.mu.Unlock()
-	p.setWasm(w)
-	p.mu.Lock()
-	p.disabled = !enabled
-	tctx, cancel := context.WithCancel(h.ctx)
-	p.stopTick = cancel
-	p.mu.Unlock()
-	go w.tick(tctx)
+	p.setWasm(h.ctx, w, enabled)
 	h.check(h.ctx, p)
 }
 
@@ -404,6 +413,14 @@ func (h *Host) newProxy(p *plugin) *httputil.ReverseProxy {
 			pr.SetURL(p.base)
 			pr.Out.Host = p.base.Host
 			h.sign(pr.Out)
+		},
+		// a plugin answers on this server's own origin, next to /admin: its
+		// pages run sandboxed (an opaque origin) and it sets no cookies
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Header.Del("Set-Cookie")
+			resp.Header.Set("X-Content-Type-Options", "nosniff")
+			resp.Header.Set("Content-Security-Policy", "sandbox allow-scripts allow-forms")
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			h.log.Warn("plugin unreachable", "id", p.id, "host", p.base.Host)

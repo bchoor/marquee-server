@@ -94,10 +94,13 @@ type reply struct {
 type runtime struct {
 	cache wazero.CompilationCache
 	log   *slog.Logger
+
+	kvMu sync.Mutex
+	kvs  map[string]*kvStore // one store per kv.json, shared by every version of a plugin
 }
 
 func newRuntime(dir string, log *slog.Logger) *runtime {
-	rt := &runtime{log: log}
+	rt := &runtime{log: log, kvs: map[string]*kvStore{}}
 	if dir != "" {
 		c, err := wazero.NewCompilationCacheWithDir(filepath.Join(dir, ".cache"))
 		if err != nil {
@@ -109,6 +112,36 @@ func newRuntime(dir string, log *slog.Logger) *runtime {
 	return rt
 }
 
+// kvFor is the store kept in path. An update and the version it replaces
+// share it, so neither overwrites the other's writes.
+func (rt *runtime) kvFor(path string) *kvStore {
+	if path == "" {
+		return openKV("", rt.log)
+	}
+	rt.kvMu.Lock()
+	defer rt.kvMu.Unlock()
+	if s := rt.kvs[path]; s != nil {
+		return s
+	}
+	s := openKV(path, rt.log)
+	rt.kvs[path] = s
+	return s
+}
+
+// dropKV forgets a store and stops it writing, so a removed plugin's data
+// stays removed while its last calls finish.
+func (rt *runtime) dropKV(path string) {
+	rt.kvMu.Lock()
+	s := rt.kvs[path]
+	delete(rt.kvs, path)
+	rt.kvMu.Unlock()
+	if s != nil {
+		s.mu.Lock()
+		s.path = ""
+		s.mu.Unlock()
+	}
+}
+
 // wasmPlugin is one loaded module and its pool of instances.
 type wasmPlugin struct {
 	id      string
@@ -118,6 +151,7 @@ type wasmPlugin struct {
 	rt      *runtime
 	code    *extism.CompiledPlugin
 	pool    chan *extism.Plugin
+	slots   chan struct{} // instances alive at once, idle or busy
 	callTO  time.Duration
 	kv      *kvStore
 	secrets func(id string) string
@@ -130,9 +164,9 @@ type wasmPlugin struct {
 func (rt *runtime) compile(ctx context.Context, id, dir string, wasm []byte, secrets func(string, string) string) (*wasmPlugin, error) {
 	w := &wasmPlugin{id: id, dir: dir, rt: rt, sha: sha256hex(wasm)}
 	if dir != "" {
-		w.kv = openKV(filepath.Join(dir, "kv.json"))
+		w.kv = rt.kvFor(filepath.Join(dir, "kv.json"))
 	} else {
-		w.kv = openKV("")
+		w.kv = rt.kvFor("")
 	}
 	w.secrets = func(s string) string { return secrets(id, s) }
 
@@ -151,6 +185,7 @@ func (rt *runtime) compile(ctx context.Context, id, dir string, wasm []byte, sec
 		return nil, err
 	}
 	w.pool = make(chan *extism.Plugin, poolSize)
+	w.slots = make(chan struct{}, poolSize)
 	return w, nil
 }
 
@@ -159,8 +194,7 @@ func (rt *runtime) compile(ctx context.Context, id, dir string, wasm []byte, sec
 func (rt *runtime) readManifest(ctx context.Context, wasm []byte) (*WasmManifest, error) {
 	m, err := rt.readManifestOnce(ctx, wasm, rt.cache)
 	if err != nil && rt.cache != nil {
-		// a cache entry cut short (the server stopped mid-write) fails the
-		// same way every time: compile without it once
+		// a bad cache entry fails the same way every time: compile without it
 		m, err = rt.readManifestOnce(ctx, wasm, nil)
 	}
 	return m, err
@@ -198,16 +232,31 @@ func (rt *runtime) readManifestOnce(ctx context.Context, wasm []byte, cache waze
 			return nil, fmt.Errorf("allowed host %q is not a host name or *.name", safe(h))
 		}
 	}
+	seen := map[string]bool{}
 	for _, s := range m.Secrets {
 		if !secretRE.MatchString(s.ID) {
-			return nil, fmt.Errorf("secret id %q must be lower-case letters, digits, dashes and underscores", safe(s.ID))
+			return nil, fmt.Errorf("secret id %q must be lower-case words joined by single dashes or underscores", safe(s.ID))
+		}
+		// a-b and a_b read the same environment variable
+		if n := envPart(s.ID); seen[n] {
+			return nil, fmt.Errorf("secret id %q clashes with another secret", safe(s.ID))
+		} else {
+			seen[n] = true
 		}
 	}
 	return &m, nil
 }
 
+// build compiles with the cache, and once without it when that fails: wazero
+// keeps a bad cache entry and fails on it every time.
 func (rt *runtime) build(ctx context.Context, wasm []byte, memMB, callS int, funcs []extism.HostFunction) (*extism.CompiledPlugin, error) {
-	return rt.buildWith(ctx, wasm, memMB, callS, funcs, rt.cache)
+	code, err := rt.buildWith(ctx, wasm, memMB, callS, funcs, rt.cache)
+	if err != nil && rt.cache != nil {
+		if code, err = rt.buildWith(ctx, wasm, memMB, callS, funcs, nil); err == nil {
+			rt.log.Warn("plugin compiled without the cache: delete <data>/plugins/.cache if this repeats")
+		}
+	}
+	return code, err
 }
 
 func (rt *runtime) buildWith(ctx context.Context, wasm []byte, memMB, callS int, funcs []extism.HostFunction, cache wazero.CompilationCache) (*extism.CompiledPlugin, error) {
@@ -232,14 +281,24 @@ func moduleConfig() wazero.ModuleConfig {
 	return wazero.NewModuleConfig().WithSysWalltime().WithSysNanotime().WithSysNanosleep().WithRandSource(rand.Reader)
 }
 
+// instance takes an idle instance, or makes one while fewer than poolSize
+// are alive; past that it waits for one to come back.
 func (w *wasmPlugin) instance(ctx context.Context) (*extism.Plugin, error) {
 	select {
 	case p := <-w.pool:
 		return p, nil
 	default:
 	}
+	select {
+	case p := <-w.pool:
+		return p, nil
+	case w.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	p, err := w.code.Instance(ctx, extism.PluginInstanceConfig{ModuleConfig: moduleConfig()})
 	if err != nil {
+		<-w.slots
 		return nil, err
 	}
 	p.SetLogger(func(l extism.LogLevel, msg string) { w.logLine(l.String(), msg) })
@@ -255,6 +314,7 @@ func (w *wasmPlugin) release(p *extism.Plugin, ok bool) {
 		}
 	}
 	_ = p.Close(context.Background()) // a failed instance may hold broken memory: never reuse it
+	<-w.slots
 }
 
 // call runs one export with the envelope and returns the decoded reply.
@@ -338,10 +398,13 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	if r.Body != nil {
-		b, err := io.ReadAll(io.LimitReader(r.Body, httpBodyMax))
+		b, err := io.ReadAll(io.LimitReader(r.Body, httpBodyMax+1))
 		_ = r.Body.Close()
 		if err != nil {
 			return nil, err
+		}
+		if len(b) > httpBodyMax {
+			return jsonResp(r, http.StatusRequestEntityTooLarge, "body over 20 MB"), nil
 		}
 		env.BodyB64 = base64.StdEncoding.EncodeToString(b)
 	}
@@ -353,6 +416,9 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		export = "manifest"
 	}
 	rep, err := w.call(ctx, export, in)
+	if err == nil && (rep.Status < 200 || rep.Status > 599) {
+		err = errors.New("status out of range")
+	}
 	if err != nil {
 		w.rt.log.Warn("plugin call failed", "id", w.id, "op", op)
 		return jsonResp(r, http.StatusBadGateway, "plugin failed"), nil
@@ -543,11 +609,22 @@ func (w *wasmPlugin) allowedHost(h string) bool {
 	return false
 }
 
-var secretRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+// secretRE: words joined by single dashes or underscores, so "__" never
+// appears in a secret's environment name (see secretEnv).
+var secretRE = regexp.MustCompile(`^[a-z0-9]+([_-][a-z0-9]+)*$`)
 
 var hostPatRE = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
-func hostPatternOK(h string) bool { return hostPatRE.MatchString(strings.ToLower(h)) }
+// hostPatternOK takes a host name or *.name, never an address: the last
+// label must hold a letter, so 10.0.0.1 and *.0.0.1 are refused.
+func hostPatternOK(h string) bool {
+	h = strings.ToLower(h)
+	if len(h) > 253 || !hostPatRE.MatchString(h) {
+		return false
+	}
+	last := h[strings.LastIndex(h, ".")+1:]
+	return strings.ContainsAny(last, "abcdefghijklmnopqrstuvwxyz")
+}
 
 // urlRE finds URLs in a plugin's log line; each is cut to its host.
 var urlRE = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
@@ -564,7 +641,7 @@ func redact(s string) string {
 
 func (w *wasmPlugin) logLine(level, msg string) {
 	if len(msg) > logMsgMax {
-		return
+		msg = msg[:logMsgMax] + " …(cut)"
 	}
 	msg = redact(msg)
 	switch strings.ToLower(level) {
@@ -590,11 +667,14 @@ type kvStore struct {
 	size int
 }
 
-func openKV(path string) *kvStore {
+func openKV(path string, log *slog.Logger) *kvStore {
 	s := &kvStore{path: path, m: map[string][]byte{}}
 	if path != "" {
 		if b, err := os.ReadFile(path); err == nil {
-			_ = json.Unmarshal(b, &s.m)
+			if err := json.Unmarshal(b, &s.m); err != nil {
+				s.m = map[string][]byte{}
+				moveAside(path, log)
+			}
 		}
 	}
 	for k, v := range s.m {
@@ -667,18 +747,45 @@ func (s *kvStore) save() error {
 
 /* ---------- helpers ---------- */
 
+// writeFileAtomic writes a temp file of its own beside path, syncs it, and
+// renames it into place, so two writers never share a temp file.
 func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, mode); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		return err
+	tmp := f.Name()
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Chmod(mode)
 	}
-	return os.Rename(tmp, path)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
+}
+
+// moveAside keeps a file that would not parse as <name>.corrupt-<time>, so
+// the next write does not silently replace it.
+func moveAside(path string, log *slog.Logger) {
+	to := path + ".corrupt-" + time.Now().UTC().Format("20060102T150405")
+	if err := os.Rename(path, to); err != nil {
+		log.Error("plugin state file unreadable and could not be moved aside", "file", filepath.Base(path), "err", err)
+		return
+	}
+	log.Error("plugin state file unreadable: kept aside, starting empty", "file", filepath.Base(path), "kept", filepath.Base(to))
 }
 
 func clamp(v, def, ceil int) int {
