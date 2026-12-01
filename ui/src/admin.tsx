@@ -33,7 +33,7 @@ import {
   ServerIcon,
   TvIcon,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ago, api, bytes, json } from './api';
 
 /* ---------- data ---------- */
@@ -650,6 +650,7 @@ function useInstall() {
   const qc = useQueryClient();
   const [check, setCheck] = useState<PluginCheck>();
   const [more, setMore] = useState(false);
+  const moreRef = useRef(false); // set before the first dialog closes, so closing it does not drop the check
   const [err, setErr] = useState<string>();
   const run = async (f: () => Promise<PluginCheck>) => {
     setErr(undefined);
@@ -662,10 +663,12 @@ function useInstall() {
   const install = async (confirmNew: boolean) => {
     if (!check) return;
     if (check.update_of && !confirmNew && (check.new_hosts.length || check.new_secrets.length)) {
+      moreRef.current = true;
       setMore(true);
       return;
     }
     await api('/admin/plugins/install', json('POST', { staged: check.staged, source: check.source, confirm_new: confirmNew }, 60_000));
+    moreRef.current = false;
     setCheck(undefined);
     setMore(false);
     await qc.invalidateQueries({ queryKey: ['plugins'] });
@@ -674,7 +677,7 @@ function useInstall() {
     <>
       <LumenConfirm
         open={!!check && !more}
-        onOpenChange={(o) => !o && setCheck(undefined)}
+        onOpenChange={(o) => !o && !moreRef.current && setCheck(undefined)}
         destructive={false}
         title={check.update_of ? `Update ${check.manifest.name}?` : `Install ${check.manifest.name}?`}
         description={<CheckSummary c={check} />}
@@ -686,6 +689,7 @@ function useInstall() {
         open={more}
         onOpenChange={(o) => {
           if (!o) {
+            moreRef.current = false;
             setMore(false);
             setCheck(undefined);
           }

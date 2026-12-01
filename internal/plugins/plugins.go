@@ -193,7 +193,9 @@ func New(ctx context.Context, o Options) *Host {
 		h.plugins[id] = p
 	}
 	if h.dir != "" {
-		h.loadInstalled(ctx, wasmCfg)
+		// compiling takes a moment per plugin the first time: the server
+		// listens meanwhile, and each plugin answers once it is loaded
+		go h.loadInstalled(ctx, wasmCfg)
 	}
 	return h
 }

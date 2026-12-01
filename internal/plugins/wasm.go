@@ -157,7 +157,17 @@ func (rt *runtime) compile(ctx context.Context, id, dir string, wasm []byte, sec
 // readManifest calls the manifest export with no host functions beyond stubs
 // that refuse everything, so a plugin cannot do anything before it is approved.
 func (rt *runtime) readManifest(ctx context.Context, wasm []byte) (*WasmManifest, error) {
-	code, err := rt.build(ctx, wasm, maxMemoryMB, manifestCallS, refuseAll())
+	m, err := rt.readManifestOnce(ctx, wasm, rt.cache)
+	if err != nil && rt.cache != nil {
+		// a cache entry cut short (the server stopped mid-write) fails the
+		// same way every time: compile without it once
+		m, err = rt.readManifestOnce(ctx, wasm, nil)
+	}
+	return m, err
+}
+
+func (rt *runtime) readManifestOnce(ctx context.Context, wasm []byte, cache wazero.CompilationCache) (*WasmManifest, error) {
+	code, err := rt.buildWith(ctx, wasm, maxMemoryMB, manifestCallS, refuseAll(), cache)
 	if err != nil {
 		return nil, err
 	}
@@ -189,17 +199,21 @@ func (rt *runtime) readManifest(ctx context.Context, wasm []byte) (*WasmManifest
 		}
 	}
 	for _, s := range m.Secrets {
-		if !idRE.MatchString(s.ID) {
-			return nil, fmt.Errorf("secret id %q must be lower-case letters, digits and dashes", safe(s.ID))
+		if !secretRE.MatchString(s.ID) {
+			return nil, fmt.Errorf("secret id %q must be lower-case letters, digits, dashes and underscores", safe(s.ID))
 		}
 	}
 	return &m, nil
 }
 
 func (rt *runtime) build(ctx context.Context, wasm []byte, memMB, callS int, funcs []extism.HostFunction) (*extism.CompiledPlugin, error) {
+	return rt.buildWith(ctx, wasm, memMB, callS, funcs, rt.cache)
+}
+
+func (rt *runtime) buildWith(ctx context.Context, wasm []byte, memMB, callS int, funcs []extism.HostFunction, cache wazero.CompilationCache) (*extism.CompiledPlugin, error) {
 	rc := wazero.NewRuntimeConfig()
-	if rt.cache != nil {
-		rc = rc.WithCompilationCache(rt.cache)
+	if cache != nil {
+		rc = rc.WithCompilationCache(cache)
 	}
 	code, err := extism.NewCompiledPlugin(ctx, extism.Manifest{
 		Wasm:    []extism.Wasm{extism.WasmData{Data: wasm}},
@@ -528,6 +542,8 @@ func (w *wasmPlugin) allowedHost(h string) bool {
 	}
 	return false
 }
+
+var secretRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 var hostPatRE = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
