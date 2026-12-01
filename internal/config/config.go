@@ -62,6 +62,9 @@ type Config struct {
 	// Plugins: "id=http://host:port,..." (docs/plugins.md); empty = no plugins.
 	Plugins     string
 	PluginToken string // sent to every plugin as X-Marquee-Plugin-Token
+	// PluginFetchToken: bearer token for downloading wasm plugins from GitHub
+	// (private release assets); sent to github.com hosts only.
+	PluginFetchToken string
 }
 
 // Load parses the environment through getenv (os.Getenv in production).
@@ -143,6 +146,7 @@ func Load(getenv func(string) string) (Config, error) {
 		FFmpegPath:        str("FFMPEG_PATH", ""),
 		Plugins:           str("MARQUEE_PLUGINS", ""),
 		PluginToken:       str("MARQUEE_PLUGIN_TOKEN", ""),
+		PluginFetchToken:  str("MARQUEE_PLUGIN_FETCH_TOKEN", ""),
 	}
 
 	switch c.ScrubHWAccel {

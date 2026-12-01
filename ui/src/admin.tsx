@@ -18,6 +18,7 @@ import {
   TileRow,
 } from '@columenlabs/lumen-ui';
 import { Button } from '@columenlabs/lumen-ui/ui/button';
+import { Input } from '@columenlabs/lumen-ui/ui/input';
 import { Progress } from '@columenlabs/lumen-ui/ui/progress';
 import { Switch } from '@columenlabs/lumen-ui/ui/switch';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -28,6 +29,7 @@ import {
   InfoIcon,
   KeyRoundIcon,
   LogInIcon,
+  PuzzleIcon,
   ServerIcon,
   TvIcon,
 } from 'lucide-react';
@@ -602,6 +604,255 @@ function TvsSettings() {
   );
 }
 
+/* ---------- Plugins ---------- */
+
+type PluginEntry = {
+  id: string;
+  source: string;
+  version: string;
+  sha256: string;
+  enabled: boolean;
+  granted_hosts: string[];
+  granted_secrets: string[];
+  prev?: { version: string };
+};
+type PluginStatus = { id: string; kind: 'wasm' | 'http'; up: boolean; disabled?: boolean; error?: string; manifest?: { name: string; version: string; settings_page?: boolean } };
+type PluginCheck = {
+  staged: string;
+  sha256: string;
+  source: string;
+  update_of?: string;
+  new_hosts: string[];
+  new_secrets: string[];
+  manifest: { id: string; name: string; version: string; allowed_hosts?: string[]; secrets?: { id: string; label?: string }[] };
+};
+type PluginSecret = { id: string; label?: string; set: boolean; from: string; env: string };
+
+const usePlugins = () => useQuery({ queryKey: ['plugins'], queryFn: () => api<{ installed: PluginEntry[]; plugins: PluginStatus[] }>('/admin/plugins') });
+
+/** What a checked plugin asks for, shown before Install. */
+function CheckSummary({ c }: { c: PluginCheck }) {
+  const m = c.manifest;
+  return (
+    <FactList
+      facts={[
+        { label: 'Plugin', value: `${m.name} ${m.version}${c.update_of ? ` (now ${c.update_of})` : ''}` },
+        { label: 'sha256', value: `${c.sha256.slice(0, 12)}…` },
+        { label: 'Wants to reach', value: (m.allowed_hosts ?? []).join(', ') || 'nothing', wrap: true },
+        { label: 'Reads secrets', value: (m.secrets ?? []).map((s) => s.id).join(', ') || 'none', wrap: true },
+      ]}
+    />
+  );
+}
+
+/** Checks a source, shows what it asks for, installs on confirm. An update that asks for more needs a second confirm. */
+function useInstall() {
+  const qc = useQueryClient();
+  const [check, setCheck] = useState<PluginCheck>();
+  const [more, setMore] = useState(false);
+  const [err, setErr] = useState<string>();
+  const run = async (f: () => Promise<PluginCheck>) => {
+    setErr(undefined);
+    try {
+      setCheck(await f());
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const install = async (confirmNew: boolean) => {
+    if (!check) return;
+    if (check.update_of && !confirmNew && (check.new_hosts.length || check.new_secrets.length)) {
+      setMore(true);
+      return;
+    }
+    await api('/admin/plugins/install', json('POST', { staged: check.staged, source: check.source, confirm_new: confirmNew }, 60_000));
+    setCheck(undefined);
+    setMore(false);
+    await qc.invalidateQueries({ queryKey: ['plugins'] });
+  };
+  const dialogs = check && (
+    <>
+      <LumenConfirm
+        open={!!check && !more}
+        onOpenChange={(o) => !o && setCheck(undefined)}
+        destructive={false}
+        title={check.update_of ? `Update ${check.manifest.name}?` : `Install ${check.manifest.name}?`}
+        description={<CheckSummary c={check} />}
+        action={check.update_of ? 'Update' : 'Install'}
+        onConfirm={() => install(false)}
+        problem={(e) => (e as Error).message}
+      />
+      <LumenConfirm
+        open={more}
+        onOpenChange={(o) => {
+          if (!o) {
+            setMore(false);
+            setCheck(undefined);
+          }
+        }}
+        destructive={false}
+        title="This update asks for more"
+        description={[check.new_hosts.length && `New hosts: ${check.new_hosts.join(', ')}`, check.new_secrets.length && `New secrets: ${check.new_secrets.join(', ')}`]
+          .filter(Boolean)
+          .join('. ')}
+        action="Allow and update"
+        onConfirm={() => install(true)}
+        problem={(e) => (e as Error).message}
+      />
+    </>
+  );
+  return { run, dialogs, err };
+}
+
+function AddPlugin() {
+  const [src, setSrc] = useState('');
+  const { run, dialogs, err } = useInstall();
+  return (
+    <div className="flex flex-col gap-3">
+      <SettingField label="From a URL or file path" info="A .wasm file: https://… (a release asset) or file:///… on the server.">
+        <div className="flex gap-2">
+          <Input value={src} placeholder="https://…/plugin.wasm" onChange={(e) => setSrc(e.target.value)} />
+          <Button size="sm" variant="outline" disabled={!src.trim()} onClick={() => run(() => api<PluginCheck>('/admin/plugins/check', json('POST', { source: src.trim() }, 120_000)))}>
+            Check
+          </Button>
+        </div>
+      </SettingField>
+      <SettingField label="Upload a file" info="A .wasm plugin from your computer.">
+        <Input
+          type="file"
+          accept=".wasm,application/wasm"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) run(() => api<PluginCheck>('/admin/plugins/check', { method: 'POST', headers: { 'Content-Type': 'application/wasm' }, body: f, timeoutMs: 120_000 }));
+            e.target.value = '';
+          }}
+        />
+      </SettingField>
+      {err && <p className="text-destructive text-xs">{err}</p>}
+      {dialogs}
+    </div>
+  );
+}
+
+function PluginSecrets({ id }: { id: string }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['plugins', id, 'secrets'], queryFn: () => api<{ secrets: PluginSecret[] }>(`/admin/plugins/${id}/secrets`) });
+  const [vals, setVals] = useState<Record<string, string>>({});
+  const list = q.data?.secrets ?? [];
+  if (!list.length) return null;
+  return (
+    <>
+      {list.map((s) => (
+        <SettingField key={s.id} label={s.label || s.id} info={`Or set ${s.env} in the container, which wins.`}>
+          <div className="flex gap-2">
+            <Input type="password" value={vals[s.id] ?? ''} placeholder={s.set ? `set (${s.from})` : 'not set'} onChange={(e) => setVals({ ...vals, [s.id]: e.target.value })} />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!vals[s.id]}
+              onClick={async () => {
+                await api(`/admin/plugins/${id}/secrets/${s.id}`, json('PUT', { value: vals[s.id] }));
+                setVals({ ...vals, [s.id]: '' });
+                await qc.invalidateQueries({ queryKey: ['plugins', id, 'secrets'] });
+              }}
+            >
+              Save
+            </Button>
+          </div>
+        </SettingField>
+      ))}
+    </>
+  );
+}
+
+function PluginRow({ e, st }: { e?: PluginEntry; st?: PluginStatus }) {
+  const qc = useQueryClient();
+  const { run, dialogs, err } = useInstall();
+  const [problem, setProblem] = useState<string>();
+  const id = (e?.id ?? st?.id) as string;
+  const refresh = () => qc.invalidateQueries({ queryKey: ['plugins'] });
+  const act = async (f: () => Promise<unknown>) => {
+    setProblem(undefined);
+    try {
+      await f();
+      await refresh();
+    } catch (x) {
+      setProblem((x as Error).message);
+    }
+  };
+  const health = e && !e.enabled ? null : st?.up ? 'works' : 'failed';
+  const version = e?.version ?? st?.manifest?.version;
+  return (
+    <LumenExpandRow
+      id={id}
+      name={st?.manifest?.name ?? id}
+      meta={[version, e ? (e.enabled ? (st?.up ? 'up' : 'down') : 'off') : 'HTTP service'].filter(Boolean).join(' · ')}
+      icon={<SettingIcon icon={PuzzleIcon} />}
+      health={health}
+      healthTitle={st?.error}
+      toggle={e && { checked: e.enabled, label: 'On', onCheckedChange: (on) => act(() => api(`/admin/plugins/${id}/enabled`, json('PUT', { enabled: on }))) }}
+    >
+      <div className="flex flex-col gap-3 py-2 text-sm">
+        {st?.manifest?.settings_page && (
+          <a className="text-primary underline" href={`/plugins/${id}/settings/page`} target="_blank" rel="noreferrer">
+            Settings
+          </a>
+        )}
+        {e && <PluginSecrets id={id} />}
+        {e && (
+          <div className="flex flex-wrap gap-2">
+            {e.source !== 'upload' && (
+              <Button size="sm" variant="outline" onClick={() => run(() => api<PluginCheck>(`/admin/plugins/${id}/check`, { method: 'POST', timeoutMs: 120_000 }))}>
+                Update
+              </Button>
+            )}
+            {e.prev && (
+              <LumenConfirm destructive={false} title={`Go back to ${e.prev.version}?`} action="Roll back" onConfirm={() => act(() => api(`/admin/plugins/${id}/rollback`, { method: 'POST', timeoutMs: 60_000 }))}>
+                <Button size="sm" variant="outline">
+                  Roll back to {e.prev.version}
+                </Button>
+              </LumenConfirm>
+            )}
+            <LumenConfirm
+              title={`Remove ${id}?`}
+              description="Its file is deleted. Its saved data is kept, so installing it again picks up where it left off."
+              action="Remove"
+              onConfirm={() => act(() => api(`/admin/plugins/${id}`, { method: 'DELETE' }))}
+            >
+              <Button size="sm" variant="outline">
+                Remove…
+              </Button>
+            </LumenConfirm>
+          </div>
+        )}
+        {!e && <p className="text-muted-foreground">Set in MARQUEE_PLUGINS as an HTTP service.</p>}
+        {(err || problem) && <p className="text-destructive text-xs">{err || problem}</p>}
+        {dialogs}
+      </div>
+    </LumenExpandRow>
+  );
+}
+
+function PluginsSettings() {
+  const q = usePlugins();
+  if (q.isError) return <p className="text-destructive text-sm">{(q.error as Error).message}</p>;
+  if (!q.data) return <p className="text-muted-foreground text-sm">Loading…</p>;
+  const { installed, plugins } = q.data;
+  const ids = [...new Set([...installed.map((e) => e.id), ...plugins.map((p) => p.id)])].sort();
+  return (
+    <div className="flex flex-col gap-4">
+      {ids.length > 0 && (
+        <LumenExpandList>
+          {ids.map((id) => (
+            <PluginRow key={id} e={installed.find((e) => e.id === id)} st={plugins.find((p) => p.id === id)} />
+          ))}
+        </LumenExpandList>
+      )}
+      <AddPlugin />
+    </div>
+  );
+}
+
 export const settingsGroups: SettingsGroupDef[] = [
   {
     label: 'Marquee Server',
@@ -615,6 +866,7 @@ export const settingsGroups: SettingsGroupDef[] = [
       },
       { id: 'pictures', title: 'Scrub pictures', icon: ImagesIcon, description: 'Thumbnails for seeking, made on the GPU.', content: <PicturesSettings /> },
       { id: 'tvs', title: 'TVs', icon: TvIcon, description: 'TVs that have connected to this server.', content: <TvsSettings /> },
+      { id: 'plugins', title: 'Plugins', icon: PuzzleIcon, description: 'Content sources added to Marquee. Each runs sandboxed and reaches only the hosts it lists.', content: <PluginsSettings /> },
       {
         id: 'alerts',
         title: 'Alerts',

@@ -79,7 +79,7 @@ func (h *Host) call(ctx context.Context, p *plugin, r *http.Request, path string
 			req.Header.Set(k, v)
 		}
 	}
-	client := &http.Client{Timeout: 60 * time.Second} // a long season list takes a while
+	client := h.clientFor(p, 60*time.Second) // a long season list takes a while
 	resp, err := client.Do(req)
 	if err != nil {
 		return errors.New("plugin unreachable")
@@ -96,8 +96,8 @@ func (h *Host) call(ctx context.Context, p *plugin, r *http.Request, path string
 
 // Stremio serves /plugins/{id}/stremio/{rest}.
 func (h *Host) Stremio(w http.ResponseWriter, r *http.Request, id, rest string) {
-	p := h.plugins[id]
-	if p == nil {
+	p := h.get(id)
+	if p == nil || p.isDisabled() {
 		jsonError(w, http.StatusNotFound, "no plugin "+safe(id))
 		return
 	}

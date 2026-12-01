@@ -75,7 +75,7 @@ func main() {
 	if err != nil {
 		log.Error("MARQUEE_PLUGINS", "err", err) // the good entries still load
 	}
-	ext := plugins.New(pluginList, cfg.PluginToken, log)
+	ext := plugins.New(ctx, plugins.Options{List: pluginList, Token: cfg.PluginToken, FetchToken: cfg.PluginFetchToken, Data: cfg.Data, Log: log})
 	go ext.Watch(ctx)
 
 	var scrubber httpapi.Scrubber

@@ -1,12 +1,11 @@
-// Package plugins is the extension host: it calls plugins that run as their
-// own HTTP services and passes the app's requests through to them.
+// Package plugins is the extension host: it passes the app's requests through
+// to plugins that answer the contract in docs/plugins.md.
 //
-// A plugin is a separate process (any language) that answers the contract in
-// docs/plugins.md. The host knows each plugin only by its id and base URL
-// (MARQUEE_PLUGINS="id=http://host:port,..."), reads its manifest, and
-// forwards /plugins/{id}/{op}/... to it. Keeping plugins out of process means
-// no provider code is built into this binary, and a plugin can be written in
-// whatever its provider needs (a Kodi bridge runs Python).
+// A plugin is either a WebAssembly module run inside this process (wasm.go,
+// installed through registry.go from a URL, an upload or a file path), or a
+// separate HTTP service known by its base URL. Both are reached the same way:
+// a wasm plugin has a RoundTripper that calls the module instead of the
+// network. No provider code is built into this binary.
 package plugins
 
 import (
@@ -18,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -50,30 +50,87 @@ type Manifest struct {
 // Status is one plugin as GET /plugins lists it.
 type Status struct {
 	ID       string    `json:"id"`
+	Kind     string    `json:"kind"` // wasm or http
 	Up       bool      `json:"up"`
+	Disabled bool      `json:"disabled,omitempty"`
+	SHA256   string    `json:"sha256,omitempty"`
 	Error    string    `json:"error,omitempty"`
 	Manifest *Manifest `json:"manifest,omitempty"`
 	Checked  time.Time `json:"checked"`
 }
 
+const (
+	kindHTTP = "http"
+	kindWasm = "wasm"
+)
+
 type plugin struct {
 	id    string
+	kind  string
 	base  *url.URL
 	proxy *httputil.ReverseProxy
+	rt    http.RoundTripper // nil: the network
 
-	mu sync.Mutex
-	st Status
+	mu       sync.Mutex
+	st       Status
+	wasm     *wasmPlugin
+	disabled bool
+	stopTick context.CancelFunc
+}
+
+func (p *plugin) wasmPlugin() *wasmPlugin {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.disabled {
+		return nil
+	}
+	return p.wasm
+}
+
+// setWasm swaps in a new module (nil to unload); the old one is freed once
+// calls already running on it are done with their instance.
+func (p *plugin) setWasm(w *wasmPlugin) {
+	p.mu.Lock()
+	old, stop := p.wasm, p.stopTick
+	p.wasm, p.stopTick = w, nil
+	p.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	if old != nil && old != w {
+		go func() { time.Sleep(time.Duration(maxCallS) * time.Second); old.close() }()
+	}
 }
 
 // Host holds the configured plugins.
 type Host struct {
-	log     *slog.Logger
-	token   string // sent to every plugin as X-Marquee-Plugin-Token
-	client  *http.Client
+	log        *slog.Logger
+	token      string // sent to every HTTP plugin as X-Marquee-Plugin-Token
+	client     *http.Client
+	ctx        context.Context
+	dir        string // <data>/plugins; "" when there is no data dir
+	fetchToken string // bearer token for plugin downloads from GitHub
+	rt         *runtime
+	reg        *registry
+	installMu  sync.Mutex
+	secMu      sync.Mutex
+
+	mu      sync.Mutex
 	plugins map[string]*plugin
 }
 
-// Parse reads "id=url,id=url". An empty string means no plugins.
+// Options configure New.
+type Options struct {
+	List       map[string]*url.URL // MARQUEE_PLUGINS, parsed
+	Token      string
+	FetchToken string // MARQUEE_PLUGIN_FETCH_TOKEN
+	Data       string // the server's data dir; plugins live in <data>/plugins
+	Log        *slog.Logger
+}
+
+// Parse reads "id=url,id=url". A URL is an HTTP plugin's base URL, or a wasm
+// plugin to install: a file:// path or an http(s) URL ending in .wasm.
+// An empty string means none.
 func Parse(s string) (map[string]*url.URL, error) {
 	out := map[string]*url.URL{}
 	var errs []string
@@ -88,8 +145,14 @@ func Parse(s string) (map[string]*url.URL, error) {
 		switch {
 		case !ok || !idRE.MatchString(id):
 			errs = append(errs, fmt.Sprintf("%q: id must be lower-case letters, digits and dashes", id))
+		case err == nil && u.Scheme == "file" && strings.HasSuffix(u.Path, ".wasm"):
+			if out[id] != nil {
+				errs = append(errs, fmt.Sprintf("%s: listed twice", id))
+			} else {
+				out[id] = u
+			}
 		case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
-			errs = append(errs, fmt.Sprintf("%s: not an http(s) URL", id))
+			errs = append(errs, fmt.Sprintf("%s: not an http(s) URL or a file:// path to a .wasm", id))
 		case out[id] != nil:
 			errs = append(errs, fmt.Sprintf("%s: listed twice", id))
 		default:
@@ -102,19 +165,83 @@ func Parse(s string) (map[string]*url.URL, error) {
 	return out, nil
 }
 
-// New returns a host for the parsed plugins, or nil when there are none, so
-// every route answers as if the feature did not exist.
-func New(list map[string]*url.URL, token string, log *slog.Logger) *Host {
-	if len(list) == 0 {
-		return nil
+func isWasm(u *url.URL) bool { return u.Scheme == "file" || strings.HasSuffix(u.Path, ".wasm") }
+
+// New returns the host: HTTP plugins from the list, and every wasm plugin
+// installed in <data>/plugins plus the wasm entries of the list. With none of
+// either, every plugin route answers 404 and /plugins an empty list.
+func New(ctx context.Context, o Options) *Host {
+	h := &Host{log: o.Log, token: o.Token, fetchToken: o.FetchToken, ctx: ctx,
+		client: &http.Client{Timeout: 10 * time.Second}, plugins: map[string]*plugin{}}
+	if o.Data != "" {
+		h.dir = filepath.Join(o.Data, "plugins")
 	}
-	h := &Host{log: log, token: token, client: &http.Client{Timeout: 10 * time.Second}, plugins: map[string]*plugin{}}
-	for id, base := range list {
-		p := &plugin{id: id, base: base, st: Status{ID: id}}
+	h.rt = newRuntime(h.dir, o.Log)
+	h.reg = openRegistry(h.dir)
+	wasmCfg := map[string]string{}
+	for id, base := range o.List {
+		if isWasm(base) {
+			if h.dir == "" {
+				o.Log.Error("MARQUEE_PLUGINS", "id", id, "err", "wasm plugins need DATA_DIR")
+				continue
+			}
+			wasmCfg[id] = base.String()
+			continue
+		}
+		p := &plugin{id: id, kind: kindHTTP, base: base, st: Status{ID: id, Kind: kindHTTP}}
 		p.proxy = h.newProxy(p)
 		h.plugins[id] = p
 	}
+	if h.dir != "" {
+		h.loadInstalled(ctx, wasmCfg)
+	}
 	return h
+}
+
+func (h *Host) get(id string) *plugin {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.plugins[id]
+}
+
+func (h *Host) all() []*plugin {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]*plugin, 0, len(h.plugins))
+	for _, p := range h.plugins {
+		out = append(out, p)
+	}
+	return out
+}
+
+// swap puts a freshly compiled wasm plugin in place, creating its entry the
+// first time, and starts its tick.
+func (h *Host) swap(id string, w *wasmPlugin, enabled bool) {
+	h.mu.Lock()
+	p := h.plugins[id]
+	if p == nil {
+		p = &plugin{id: id, kind: kindWasm, base: &url.URL{Scheme: "http", Host: id + ".wasm"}, st: Status{ID: id, Kind: kindWasm}}
+		p.rt = transport{w: p.wasmPlugin}
+		p.proxy = h.newProxy(p)
+		h.plugins[id] = p
+	}
+	h.mu.Unlock()
+	p.setWasm(w)
+	p.mu.Lock()
+	p.disabled = !enabled
+	tctx, cancel := context.WithCancel(h.ctx)
+	p.stopTick = cancel
+	p.mu.Unlock()
+	go w.tick(tctx)
+	h.check(h.ctx, p)
+}
+
+// clientFor is the HTTP client that reaches a plugin.
+func (h *Host) clientFor(p *plugin, timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: p.rt}
 }
 
 // Watch reads every manifest now and every five minutes.
@@ -125,8 +252,10 @@ func (h *Host) Watch(ctx context.Context) {
 	t := time.NewTicker(5 * time.Minute)
 	defer t.Stop()
 	for {
-		for _, p := range h.plugins {
-			h.check(ctx, p)
+		for _, p := range h.all() {
+			if p.kind == kindHTTP {
+				h.check(ctx, p)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -137,7 +266,19 @@ func (h *Host) Watch(ctx context.Context) {
 }
 
 func (h *Host) check(ctx context.Context, p *plugin) {
-	st := Status{ID: p.id, Checked: time.Now().UTC()}
+	st := Status{ID: p.id, Kind: p.kind, Checked: time.Now().UTC()}
+	if w := p.wasmPlugin(); w != nil {
+		st.SHA256 = w.sha
+	}
+	p.mu.Lock()
+	st.Disabled = p.disabled
+	p.mu.Unlock()
+	if st.Disabled {
+		p.mu.Lock()
+		p.st = st
+		p.mu.Unlock()
+		return
+	}
 	m, err := h.manifest(ctx, p)
 	switch {
 	case err != nil:
@@ -163,7 +304,7 @@ func (h *Host) manifest(ctx context.Context, p *plugin) (*Manifest, error) {
 		return nil, err
 	}
 	h.sign(req)
-	resp, err := h.client.Do(req)
+	resp, err := h.clientFor(p, 10*time.Second).Do(req)
 	if err != nil {
 		return nil, errors.New("unreachable") // the error text holds the URL; keep it out
 	}
@@ -192,8 +333,9 @@ func (h *Host) List() []Status {
 	if h == nil {
 		return []Status{}
 	}
-	out := make([]Status, 0, len(h.plugins))
-	for _, p := range h.plugins {
+	ps := h.all()
+	out := make([]Status, 0, len(ps))
+	for _, p := range ps {
 		p.mu.Lock()
 		out = append(out, p.st)
 		p.mu.Unlock()
@@ -204,8 +346,8 @@ func (h *Host) List() []Status {
 
 // Serve passes /plugins/{id}/{op}/{rest...} to the plugin as /{op}/{rest...}.
 func (h *Host) Serve(w http.ResponseWriter, r *http.Request, id, op, rest string) {
-	p := h.plugins[id]
-	if p == nil {
+	p := h.get(id)
+	if p == nil || p.isDisabled() {
 		jsonError(w, http.StatusNotFound, "no plugin "+safe(id))
 		return
 	}
@@ -247,8 +389,15 @@ func (h *Host) Serve(w http.ResponseWriter, r *http.Request, id, op, rest string
 	h.log.Debug("plugin call", "id", id, "op", op, "host", p.base.Host, "status", rw.code, "ms", time.Since(start).Milliseconds())
 }
 
+func (p *plugin) isDisabled() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.disabled
+}
+
 func (h *Host) newProxy(p *plugin) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
+		Transport: p.rt,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(p.base)
 			pr.Out.Host = p.base.Host

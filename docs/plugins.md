@@ -2,11 +2,13 @@
 
 A plugin adds a content source to Marquee: its sign-in, its catalog, and where
 the player gets each stream and licence. marquee-server is the **host**. A
-plugin runs as its **own HTTP service**, in any language, and the host passes
-the app's calls through to it.
+plugin is either a **WebAssembly module** the host runs in its own process
+(Go or Rust, sandboxed, installed from the admin page), or its **own HTTP
+service**, in any language. Both answer the same contract, and the host passes
+the app's calls through to them.
 
 - **Not in the host.** No provider code is built into marquee-server; a plugin is
-  configured by URL. Private plugins stay private.
+  installed by URL, upload or file path. Private plugins stay private.
 - **No DRM handling.** A plugin hands the player a manifest URL and a licence
   URL. The TV's own Widevine decrypts. Plugins never extract or hold content keys.
 - **Off by default.** With `MARQUEE_PLUGINS` unset every plugin route answers 404
@@ -19,8 +21,10 @@ A working reference plugin with no account behind it lives in
 
 | Variable | Meaning |
 |---|---|
-| `MARQUEE_PLUGINS` | `id=url,id=url`. `id` is lower-case letters, digits and dashes, and must equal the plugin's manifest `id`. |
-| `MARQUEE_PLUGIN_TOKEN` | Optional shared secret. The host sends it on every call as `X-Marquee-Plugin-Token`; a plugin should refuse calls without it. |
+| `MARQUEE_PLUGINS` | `id=url,id=url`. `id` is lower-case letters, digits and dashes, and must equal the plugin's manifest `id`. A `file:///….wasm` path or an `https://….wasm` URL installs a WebAssembly plugin (a file is installed again when it changes; a URL once, then updated from the admin page). Any other `http(s)` URL is an HTTP plugin's base URL. |
+| `MARQUEE_PLUGIN_TOKEN` | Optional shared secret. The host sends it on every call to an HTTP plugin as `X-Marquee-Plugin-Token`; a plugin should refuse calls without it. |
+| `MARQUEE_PLUGIN_FETCH_TOKEN` | Optional bearer token for downloading `.wasm` files from GitHub (private release assets). Sent to GitHub hosts only. |
+| `MARQUEE_PLUGIN_<ID>_<SECRET>` | A WebAssembly plugin's secret (see below), e.g. `MARQUEE_PLUGIN_EXAMPLE_API_KEY`. Wins over a value typed on the admin page. |
 
 The host reads each manifest at start and every 5 minutes, and once more before
 refusing a call to a plugin it thinks is down.
@@ -131,6 +135,80 @@ the licence bytes. A plugin that always uses the provider's URL may answer 501.
 | `GET /settings` | `{"fields":[{"id","label","type":"text|secret|bool|list","value"}]}`, simple fields the admin page draws. |
 | `PUT /settings` | Body `{"<id>": value}`. Answer `{"saved":true}`. |
 | `GET /settings/page` | Optional HTML page of the plugin's own (`settings_page: true`), for richer settings such as a curated list of shows. The admin page opens it through the host. |
+
+## WebAssembly plugins
+
+A WebAssembly plugin is one `.wasm` file. It runs inside marquee-server on
+[wazero](https://wazero.io) (through the [Extism](https://extism.org) SDK) with
+no disk, no environment, no sockets: it reaches the world only through the
+host functions below. Think of it as a game cartridge: the console decides
+what it can touch.
+
+### Exports
+
+| Export | Does |
+|---|---|
+| `manifest` | Answers `GET /manifest`. Called once with every host function refused, before the plugin is approved. |
+| `handle` | Every other call. Input is the request as JSON: `{"method","op","path","query","profile","client","headers","body_b64"}`; output `{"status","headers","body_b64"}`. `op` and `path` are the HTTP route split at its first `/`, so the contract above is unchanged. |
+| `tick` | Optional. Called every `tick_s` seconds (at least 60) for background work such as a token refresh. |
+
+The Go kit, [`sdk/plugin`](../sdk/plugin), turns these into a normal
+`http.Handler`: a plugin keeps its net/http handlers. See
+[`examples/plugin-example`](../examples/plugin-example) (`wasm.go`). Build:
+
+```sh
+GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o example.wasm ./examples/plugin-example
+```
+
+### Manifest additions
+
+```json
+{"allowed_hosts":["api.example.com","*.cdn.example.com"],
+ "secrets":[{"id":"api_key","label":"API key","optional":true}],
+ "tick_s":1800,
+ "limits":{"memory_mb":64,"call_s":30}}
+```
+
+`allowed_hosts` are the only hosts `mq_http` reaches (`*.` matches any
+sub-domain). `secrets` are the only names `mq_secret` answers. `limits` are
+clamped to the host's ceilings (128 MB, 60 s); defaults 64 MB, 30 s. A call that
+runs out of memory or time answers `502 {"error":"plugin failed"}` and the
+instance is thrown away; other plugins are unaffected.
+
+### Host functions
+
+All in the `extism:host/user` namespace; each takes and returns one memory block.
+
+| Function | In → out | Limits |
+|---|---|---|
+| `mq_http` | `{"method","url","headers","body_b64"}` → `{"status","headers","body_b64"}` or `{"error"}` | `https` only, host in `allowed_hosts` (redirects too), 20 MB answer, 30 s. Leaves from the server. |
+| `mq_kv_get` / `mq_kv_set` / `mq_kv_delete` / `mq_kv_list` | key → value; `{"key","value"}` (value base64); key; prefix → `["key",…]` | Key 1–256 bytes, value 1 MB, 50 MB a plugin. Kept in `<data>/plugins/<id>/kv.json`, mode 600. Per-profile data is a key convention: `p/<profile>/…`. |
+| `mq_secret` | id → value (empty when unset or not declared) | Environment first, then the admin page. |
+| `mq_log` | `{"level","msg"}` | Every URL in `msg` is cut to its host; lines over 2 KB are dropped. Never log tokens. |
+
+### Installing
+
+On the admin page, Settings → Plugins: give a URL or a `file://` path, or
+upload a file. The host reads the manifest and shows what the plugin wants to
+reach and read; Install makes it live with no restart. Update fetches the source
+again; a version that asks for a host or secret not granted before needs a
+second confirm. The version before is kept for one-step rollback. Turning a
+plugin off makes its routes answer 404. Compiled code is cached in
+`<data>/plugins/.cache`, so a restart loads plugins quickly.
+
+| Admin route | Does |
+|---|---|
+| `GET /admin/plugins` | `{"installed":[Entry],"plugins":[Status]}` |
+| `POST /admin/plugins/check` | `{"source"}`, or the file as the body (`Content-Type: application/wasm`). Answers `{"staged","sha256","manifest","update_of","new_hosts","new_secrets"}`. |
+| `POST /admin/plugins/install` | `{"staged","source","confirm_new"}`. 409 when an update asks for more and `confirm_new` is false. |
+| `POST /admin/plugins/{id}/check` | Fetches the installed source again (an update). |
+| `POST /admin/plugins/{id}/rollback` | Back to the version before. |
+| `PUT /admin/plugins/{id}/enabled` | `{"enabled":bool}` |
+| `DELETE /admin/plugins/{id}` | Removes the file; `?data=drop` also deletes its store and secrets. |
+| `GET /admin/plugins/{id}/secrets`, `PUT …/secrets/{name}` | Which secrets are set and from where (never values); `{"value"}` sets one. |
+
+A plugin may map each Marquee profile to a profile of its own account: the
+host passes `profile`, and the plugin keeps the mapping in its store.
 
 ## Fitting existing add-ons
 

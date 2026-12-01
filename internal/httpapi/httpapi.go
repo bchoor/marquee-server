@@ -157,6 +157,15 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /admin/settings", s.adminSettings)
 	mux.HandleFunc("PUT /admin/settings/{id}", s.adminSave)
 	mux.HandleFunc("POST /admin/settings/{id}/test", s.adminTest)
+	mux.HandleFunc("GET /admin/plugins", s.adminPlugins)
+	mux.HandleFunc("POST /admin/plugins/check", s.adminPluginCheck)
+	mux.HandleFunc("POST /admin/plugins/install", s.adminPluginInstall)
+	mux.HandleFunc("POST /admin/plugins/{id}/check", s.adminPluginUpdateCheck)
+	mux.HandleFunc("POST /admin/plugins/{id}/rollback", s.adminPluginRollback)
+	mux.HandleFunc("PUT /admin/plugins/{id}/enabled", s.adminPluginEnabled)
+	mux.HandleFunc("DELETE /admin/plugins/{id}", s.adminPluginRemove)
+	mux.HandleFunc("GET /admin/plugins/{id}/secrets", s.adminPluginSecrets)
+	mux.HandleFunc("PUT /admin/plugins/{id}/secrets/{name}", s.adminPluginSecretSet)
 
 	return cors(s.auth(s.named(mux)))
 }
