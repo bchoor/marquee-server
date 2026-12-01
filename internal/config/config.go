@@ -1,4 +1,4 @@
-// Package config parses the environment and runs start-up probes.
+// Package config parses the environment.
 package config
 
 import (
@@ -42,22 +42,8 @@ type Config struct {
 	// UIDir holds the admin web page (index.html + assets); empty or missing = no page.
 	UIDir string
 
-	ScrubEnabled   bool
-	ScrubIntervalS int
-	ScrubWidth     int
-	ScrubHWAccel   string // auto | vaapi | none
-	ScrubDevice    string
-	ScrubJobs      int
-	ScrubHostConns int
-	ScrubHostLimit map[string]int
-	ScrubQueue     int
-	ScrubMaxGB     int
-	ScrubAllow     []string
-	ScrubLAN       []string // LAN hosts the server may fetch from, exact names only, such as a self-hosted add-on
-	ScrubStreams   bool     // make pictures for streams, not only library files
-	ScrubFine      bool     // the every-SCRUB_INTERVAL_S set after the one-a-minute set
-
-	FFmpegPath string // empty = search the usual places
+	// ScrubEnabled: keep and serve the scrub pictures the TVs hand in.
+	ScrubEnabled bool
 
 	// Plugins: "id=http://host:port,..." (docs/plugins.md); empty = no plugins.
 	Plugins     string
@@ -84,14 +70,6 @@ func Load(getenv func(string) string) (Config, error) {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
 			errs = append(errs, k+" must be a non-negative integer")
-			return def
-		}
-		return n
-	}
-	pos := func(k string, def int) int {
-		n := num(k, def)
-		if n < 1 {
-			errs = append(errs, k+" must be at least 1")
 			return def
 		}
 		return n
@@ -133,68 +111,13 @@ func Load(getenv func(string) string) (Config, error) {
 		RadarrKey:         str("RADARR_API_KEY", ""),
 		UIDir:             str("SERVER_UI", "/app/ui"),
 		ScrubEnabled:      flag("SCRUB_ENABLED", true),
-		ScrubIntervalS:    num("SCRUB_INTERVAL_S", 10),
-		ScrubWidth:        num("SCRUB_WIDTH", 320),
-		ScrubHWAccel:      strings.ToLower(str("SCRUB_HWACCEL", "auto")),
-		ScrubDevice:       str("SCRUB_DEVICE", "/dev/dri/renderD128"),
-		ScrubJobs:         pos("SCRUB_JOBS", 1),
-		ScrubHostConns:    pos("SCRUB_HOST_CONNS", 4),
-		ScrubQueue:        pos("SCRUB_QUEUE", 20),
-		ScrubMaxGB:        num("SCRUB_MAX_GB", 0),
-		ScrubStreams:      flag("SCRUB_STREAMS", true),
-		ScrubFine:         flag("SCRUB_FINE", true),
-		FFmpegPath:        str("FFMPEG_PATH", ""),
 		Plugins:           str("MARQUEE_PLUGINS", ""),
 		PluginToken:       str("MARQUEE_PLUGIN_TOKEN", ""),
 		PluginFetchToken:  str("MARQUEE_PLUGIN_FETCH_TOKEN", ""),
-	}
-
-	switch c.ScrubHWAccel {
-	case "auto", "vaapi", "none":
-	default:
-		errs = append(errs, "SCRUB_HWACCEL must be auto, vaapi or none")
-	}
-	if c.ScrubIntervalS < 1 || c.ScrubWidth < 1 {
-		errs = append(errs, "SCRUB_INTERVAL_S and SCRUB_WIDTH must be at least 1")
-	}
-
-	limits, err := parseLimits(str("SCRUB_HOST_LIMITS", "real-debrid.com=8"))
-	if err != nil {
-		errs = append(errs, "SCRUB_HOST_LIMITS: "+err.Error())
-	}
-	c.ScrubHostLimit = limits
-
-	for _, h := range strings.Split(getenv("SCRUB_ALLOW_HOSTS"), ",") {
-		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
-			c.ScrubAllow = append(c.ScrubAllow, h)
-		}
-	}
-	for _, h := range strings.Split(getenv("SCRUB_LAN_HOSTS"), ",") {
-		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
-			c.ScrubLAN = append(c.ScrubLAN, h)
-		}
 	}
 
 	if len(errs) > 0 {
 		return c, fmt.Errorf("invalid environment: %s", strings.Join(errs, "; "))
 	}
 	return c, nil
-}
-
-// parseLimits reads "host=n,host=n".
-func parseLimits(s string) (map[string]int, error) {
-	out := map[string]int{}
-	for _, part := range strings.Split(s, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		host, n, ok := strings.Cut(part, "=")
-		v, err := strconv.Atoi(strings.TrimSpace(n))
-		if !ok || err != nil || v < 1 || strings.TrimSpace(host) == "" {
-			return out, fmt.Errorf("%q is not host=number", part)
-		}
-		out[strings.ToLower(strings.TrimSpace(host))] = v
-	}
-	return out, nil
 }

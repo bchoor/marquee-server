@@ -3,7 +3,6 @@ package scrub
 import (
 	"encoding/json"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,7 +10,7 @@ import (
 )
 
 // Files of the same title (movie, or episode) whose lengths are within reuseTolMs share
-// one set of pictures: a second release of a film gets no job of its own. Releases of one
+// one set of pictures: a second release of a film needs no set of its own. Releases of one
 // film differ by a logo or a few seconds of credits; 10 s is one picture at the 10 s interval.
 const reuseTolMs = 10000
 
@@ -33,7 +32,7 @@ func (s *Service) siblings(title string) []string {
 	return keys
 }
 
-// addTitle lists a finished file under its title.
+// addTitle lists a file that has its set under its title.
 func (s *Service) addTitle(m *Meta) {
 	if m.Title == "" {
 		return
@@ -50,7 +49,7 @@ func (s *Service) addTitle(m *Meta) {
 	writeAtomic(s.titlePath(m.Title), b, 0o644)
 }
 
-// match finds a finished file of the same title and length made with the current recipe.
+// match finds a file of the same title and length that has its own full set.
 func (s *Service) match(title string, durMs int64, self string) *Meta {
 	if title == "" || durMs <= 0 {
 		return nil
@@ -61,41 +60,7 @@ func (s *Service) match(title string, durMs int64, self string) *Meta {
 		}
 		sm, err := s.st.readMeta(k)
 		// only files with pictures of their own, so lengths cannot drift along a chain of reuses
-		if err != nil || sm.State != stDone || sm.ReusedFrom != "" || sm.Engine != Engine || sm.Width != s.width ||
-			sm.IntervalMs != int64(s.interval)*1000 || !exists(s.st.path(k, "index.bif")) {
-			continue
-		}
-		if d := sm.DurationMs - durMs; d <= reuseTolMs && d >= -reuseTolMs {
-			return sm
-		}
-	}
-	return nil
-}
-
-// leaderFor finds an unfinished job of the same title and length that this file can follow
-// instead of starting its own. Only an older job (or, made at the same moment, one with a
-// smaller key) is followed, so two files never wait on each other.
-func (s *Service) leaderFor(title string, durMs int64, self string, selfCreated time.Time) *Meta {
-	if title == "" || durMs <= 0 {
-		return nil
-	}
-	for _, k := range s.siblings(title) {
-		if k == self {
-			continue
-		}
-		sm, err := s.st.readMeta(k)
-		if err != nil || sm.ReusedFrom != "" || sm.DurationMs <= 0 {
-			continue
-		}
-		switch sm.State {
-		case stQueued, stRunning, stPartial, stPaused:
-		default:
-			continue
-		}
-		if s.running(k) == nil && s.st.loadURL(k) == "" {
-			continue // cannot be resumed
-		}
-		if !selfCreated.IsZero() && (sm.Created.After(selfCreated) || (sm.Created.Equal(selfCreated) && k > self)) {
+		if err != nil || sm.State != stDone || sm.ReusedFrom != "" || !exists(s.st.path(k, "index.bif")) {
 			continue
 		}
 		if d := sm.DurationMs - durMs; d <= reuseTolMs && d >= -reuseTolMs {
@@ -121,8 +86,8 @@ func (s *Service) reuse(m *Meta) bool {
 	return true
 }
 
-// reuseNow handles a request that names the title and the length: a match is made done
-// at once, before any job or fetch. It reports whether key now has its pictures.
+// reuseNow handles a request that names the title and the length: a match gives key the
+// same pictures at once. It reports whether key now has its pictures.
 func (s *Service) reuseNow(key, title string, durMs int64) bool {
 	if s.match(title, durMs, key) == nil {
 		return false
@@ -138,14 +103,6 @@ func (s *Service) reuseNow(key, title string, durMs int64) bool {
 	}
 	s.addTitle(m)
 	return true
-}
-
-func durationMs(ix *Index) int64 {
-	d := ix.DurationS
-	if math.IsNaN(d) || math.IsInf(d, 0) || d <= 0 || d > maxSpanS {
-		d = ix.Cues[len(ix.Cues)-1].Sec
-	}
-	return int64(d * 1000)
 }
 
 func linkOrCopy(src, dst string) error {

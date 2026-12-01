@@ -17,7 +17,8 @@ import (
 const maxPutBytes = 64 << 20
 
 // checkBIF reports the picture count, the ms per time unit and the first picture's width
-// of a BIF (the layout writeBIF makes), or an error saying what is wrong with it.
+// of a BIF (Roku's layout: a 64-byte header, one index entry per picture and an end marker,
+// then the JPEGs), or an error saying what is wrong with it.
 func checkBIF(b []byte) (count int, unitMs int64, width int, err error) {
 	if len(b) < 72 || !bytes.Equal(b[:8], []byte{0x89, 'B', 'I', 'F', 0x0D, 0x0A, 0x1A, 0x0A}) {
 		return 0, 0, 0, errors.New("not a BIF file")
@@ -54,11 +55,10 @@ func checkBIF(b []byte) (count int, unitMs int64, width int, err error) {
 }
 
 // ServePut answers PUT /scrub/{fileKey}.bif: a client that made a file's pictures itself
-// hands the finished set in, so the next client gets it at once and no job reads the source.
+// hands the finished set in, so the next client gets it at once.
 // ?title= and ?durationMs= are kept, so other files of the same title and length use it too.
 // A file that already has its full set keeps it. The log names the key and sizes only.
 func (s *Service) ServePut(w http.ResponseWriter, r *http.Request, key string) {
-	defer s.touch(key)
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPutBytes))
 	if err != nil {
 		var tooBig *http.MaxBytesError
@@ -80,12 +80,6 @@ func (s *Service) ServePut(w http.ResponseWriter, r *http.Request, key string) {
 		writeJSON(w, http.StatusOK, map[string]any{"state": stDone, "kept": true, "count": m.Count}, 0)
 		return
 	}
-	// a job for this file stops: the pictures are here
-	s.mu.Lock()
-	if j := s.jobs[key]; j != nil {
-		s.pauseLocked(j)
-	}
-	s.mu.Unlock()
 	q := r.URL.Query()
 	now := time.Now().UTC()
 	if m == nil {
@@ -106,14 +100,12 @@ func (s *Service) ServePut(w http.ResponseWriter, r *http.Request, key string) {
 		return
 	}
 	m.Count, m.IntervalMs, m.Width, m.Engine = count, unitMs, width, Engine
-	m.SourceHost, m.ReusedFrom, m.Error, m.Tries = "client", "", "", 0
+	m.SourceHost, m.ReusedFrom = "client", ""
 	m.State, m.Finished = stDone, now
 	if err := s.st.writeMeta(m); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot write data folder"}, 0)
 		return
 	}
-	os.RemoveAll(s.st.work(key))
-	os.Remove(s.st.path(key, "partial.bif"))
 	s.addTitle(m)
 	s.log.Info("scrub handed in", "key", key, "pictures", count, "bytes", len(body))
 	writeJSON(w, http.StatusOK, map[string]any{"state": stDone, "count": count}, 0)

@@ -2,7 +2,7 @@
 
 The [Marquee](https://github.com/bchoor/marquee) TV app works on its own against your Stremio account. Adding marquee-server unlocks more:
 
-- scrub pictures (BIF) for any stream
+- scrub pictures (BIF): a TV makes them while it plays a film and hands them in; the server keeps them and gives them to the next TV. The server makes none itself and never reads a stream
 - your Emby or Jellyfin library (Plex later)
 - Radarr (Sonarr later)
 - TMDB lookups and MDBList scores (IMDb, Rotten Tomatoes, Metacritic), with the keys held on the server
@@ -10,7 +10,7 @@ The [Marquee](https://github.com/bchoor/marquee) TV app works on its own against
 
 The app talks to the server directly over plain HTTP routes; it is not a Stremio add-on. marquee-server never touches torrents, Usenet or indexers.
 
-Status: skeleton plus library, TMDB and scores routes. The scrub engine is still to land; `/server.json` reports a feature `true` only when this build implements it.
+Status: skeleton plus library, TMDB and scores routes.  `/server.json` reports a feature `true` only when this build implements it.
 
 ## Routes
 
@@ -36,8 +36,9 @@ Status: skeleton plus library, TMDB and scores routes. The scrub engine is still
 | `GET /household` / `PUT /household` | what every TV shares: `{traktClientId,traktClientSecret,mainName,profiles:[{name,avatar}],updatedAt}`; a PUT older than the held copy answers 409. The app calls Trakt itself; the server only keeps this copy for new TVs |
 | `GET /dead-sources` / `POST /dead-sources` | sources marked DOWN on any TV: `{"marks":{key:{at,dead}}}` (`dead: false` is a clear; the newer wins; a week kept) |
 | `GET /spots?profile=` / `POST /spots?profile=` | a profile's spot in each film or episode, per cut (`{id,cut,ms,durationMs,at}`), sent every 5 s while a TV plays; `ms: 0` forgets the title |
-| `GET /scrub/{fileKey}.bif` / `.json` | scrub pictures (BIF) for a file, and the job's status. `?make=0` only asks: 404 when there are none, and no job starts |
+| `GET /scrub/{fileKey}.bif?title=&durationMs=` / `.json` | the stored scrub pictures (BIF) for a file, or for another file of the same title and length (within 10 s); 404 when there are none. Nothing is ever made: `url=` and `make=` are ignored. A library file (`jf-`/`em-` key) gets the media server's own pictures |
 | `PUT /scrub/{fileKey}.bif?title=&durationMs=` | a client that made the pictures itself hands the finished BIF in (at most 64 MB); a file that already has its set keeps it |
+| `DELETE /scrub/{fileKey}` | 200, does nothing; older apps send it when playback ends |
 | `GET /plugins` | configured plugins and whether each is up (empty list when none) |
 | `/plugins/{id}/{op}/...` | passed through to a plugin; see [docs/plugins.md](docs/plugins.md) |
 | `GET /plugins/{id}/stremio/manifest.json` | the same plugin as a Stremio add-on (rows, meta, streams with DRM details) |
@@ -54,7 +55,7 @@ With `SERVER_TOKEN` set, send `Authorization: Bearer <token>` or prefix the path
 
 All optional. One `.env` file works for Docker, Compose and Unraid.
 
-The admin page (Settings, Integrations and Scrub pictures) can set the keys, addresses and the two `SCRUB_STREAMS`/`SCRUB_FINE` switches too. It keeps them in `<data>/settings.json` (mode 600), they win over the environment, and saving one restarts the server in place (same process id) to apply it.
+The admin page (Settings, Integrations) can set the keys and addresses too. It keeps them in `<data>/settings.json` (mode 600), they win over the environment, and saving one restarts the server in place (same process id) to apply it.
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -67,23 +68,15 @@ The admin page (Settings, Integrations and Scrub pictures) can set the keys, add
 | `TMDB_TOKEN` | unset | read token or API key |
 | `MDBLIST_API_KEY`, `MDBLIST_DAILY_STOP` | unset, `900` | free key at mdblist.com Preferences: 1,000 requests a day |
 | `TRAKT_CLIENT_ID`, `TRAKT_CLIENT_SECRET` | unset | from trakt.tv/oauth/applications; the secret is optional (newer apps sign in without one). The sign-in is kept in `<data>/trakt/default.json` (mode 600) |
-| `SCRUB_ENABLED` | `true` | |
-| `SCRUB_INTERVAL_S`, `SCRUB_WIDTH` | `10`, `320` | |
-| `SCRUB_HWACCEL`, `SCRUB_DEVICE` | `auto`, `/dev/dri/renderD128` | `auto` = VAAPI if the probe passes, else software; also `vaapi`, `none` |
-| `SCRUB_JOBS`, `SCRUB_HOST_CONNS`, `SCRUB_HOST_LIMITS`, `SCRUB_QUEUE`, `SCRUB_MAX_GB` | `1`, `4`, `real-debrid.com=8`, `20`, `0` | |
-| `SCRUB_ALLOW_HOSTS` | unset | comma list; unset = any public host |
-| `SCRUB_LAN_HOSTS` | unset | comma list of LAN hosts the server may fetch pictures from (a self-hosted add-on such as altmount), exact names only, no subdomains; every other private address stays refused |
-| `SCRUB_STREAMS`, `SCRUB_FINE` | `true`, `true` | pictures for streams (not only library files); the every-`SCRUB_INTERVAL_S` set after the one-a-minute set |
+| `SCRUB_ENABLED` | `true` | keep and serve the scrub pictures the TVs hand in |
+
 | `RADARR_URL`, `RADARR_API_KEY` | unset | downloads go through Radarr; its Connect, Webhook can call `POST /radarr/webhook` so the queue updates at once |
 | `MARQUEE_PLUGINS`, `MARQUEE_PLUGIN_TOKEN` | unset | content-source plugins, each its own HTTP service: `id=url,...`; see [docs/plugins.md](docs/plugins.md) and the reference [example plugin](examples/plugin-example/main.go) |
-| `FFMPEG_PATH` | `/usr/lib/jellyfin-ffmpeg/ffmpeg` in the image | |
 
 ## Run
 
 ```sh
 docker run -d --name marquee-server \
-  --device /dev/dri \
-  --group-add "$(stat -c %g /dev/dri/renderD128)" \
   -p 8098:8098 \
   -v /path/to/appdata/marquee-server:/data \
   --env-file server.env \
@@ -92,9 +85,9 @@ docker run -d --name marquee-server \
 curl http://localhost:8098/server.json
 ```
 
-The container runs as uid 99, gid 100 (not root). Reading `/dev/dri/renderD128` needs the host's render group, so pass `--group-add <gid>` as above (group 18 on Unraid per the spec, unverified here). Without it the start-up probe logs `hwaccel=none` and scrub falls back to software decode. The probe logs `hwaccel=vaapi` or `hwaccel=none` at start.
+The container runs as uid 99, gid 100 (not root).
 
-The image is amd64 only, built on Debian bookworm with `jellyfin-ffmpeg7` from Jellyfin's apt repository and the Intel iHD driver.
+The image is amd64 only, built on Debian bookworm.
 
 ## Build
 

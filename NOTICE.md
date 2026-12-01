@@ -6,6 +6,5 @@ marquee-server's own code is licensed under the PolyForm Noncommercial License 1
 
 The container image also ships third-party software under its own licences:
 
-- **jellyfin-ffmpeg** (https://github.com/jellyfin/jellyfin-ffmpeg), GPL-3.0, including the bundled Intel media VAAPI driver. It runs as a separate process; marquee-server does not link against it.
 - **Debian bookworm** base packages, under their respective licences.
 - The admin UI (`ui/`) bundles React, TanStack Query, TanStack Router and @columenlabs/lumen-ui, all MIT.

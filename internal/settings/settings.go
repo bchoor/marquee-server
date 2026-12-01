@@ -25,8 +25,6 @@ var Keys = map[string]bool{ // name -> secret
 	"RADARR_API_KEY":      true,
 	"TRAKT_CLIENT_ID":     true,
 	"TRAKT_CLIENT_SECRET": true,
-	"SCRUB_STREAMS":       false,
-	"SCRUB_FINE":          false,
 }
 
 // Store is the file and the environment under it.

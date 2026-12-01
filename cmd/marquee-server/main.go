@@ -46,8 +46,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	probe := config.RunProbes(ctx, cfg, log)
-
 	usage.Open(cfg.Data, map[string]usage.Limit{
 		"TMDB":    {Note: "No daily cap. TMDB refuses bursts (429); the server then waits out Retry-After and serves its cache."},
 		"MDBList": {Daily: 1000, Note: fmt.Sprintf("Free key: 1,000 a day (and 1,000 per 5 minutes). The server stops itself at %d.", cfg.MDBListDailyStop)},
@@ -79,8 +77,8 @@ func main() {
 	go ext.Watch(ctx)
 
 	var scrubber httpapi.Scrubber
-	if cfg.ScrubEnabled && probe.FFmpeg != "" {
-		s, err := scrub.New(ctx, cfg, probe, lib, log)
+	if cfg.ScrubEnabled {
+		s, err := scrub.New(cfg, lib, log)
 		if err != nil {
 			log.Error("scrub disabled", "err", err)
 		} else {
@@ -92,7 +90,6 @@ func main() {
 		Addr: cfg.Listen,
 		Handler: httpapi.New(httpapi.Options{
 			Config: cfg,
-			Probe:  probe,
 			Log:    log,
 
 			Library: lib,

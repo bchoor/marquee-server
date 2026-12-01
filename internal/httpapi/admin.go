@@ -20,69 +20,37 @@ import (
 // The /admin routes serve the admin page's Overview, Scrub pictures, TVs and
 // Settings. They are not for the TVs.
 
-// ScrubJob is one file in the admin page's Scrub pictures list.
-type ScrubJob struct {
-	Key        string    `json:"key"`
-	Title      string    `json:"title,omitempty"`
-	Library    bool      `json:"library"`
-	State      string    `json:"state"`
-	Percent    int       `json:"percent"`
-	Queue      int       `json:"queue,omitempty"`
-	IntervalS  int       `json:"intervalS"`
-	Count      int       `json:"count"`
-	Bytes      int64     `json:"bytes"`
-	SourceHost string    `json:"sourceHost,omitempty"`
-	TookS      int       `json:"tookS,omitempty"`
-	Error      string    `json:"error,omitempty"`
-	ReusedFrom string    `json:"reusedFrom,omitempty"`
-	CanAgain   bool      `json:"canAgain"`
-	Updated    time.Time `json:"updated"`
-
-	// the job panel
-	Name      string      `json:"name,omitempty"` // file name, never the URL
-	FileBytes int64       `json:"fileBytes,omitempty"`
-	DurationS int         `json:"durationS,omitempty"`
-	Tries     int         `json:"tries,omitempty"`
-	Engine    int         `json:"engine,omitempty"`
-	Created   time.Time   `json:"created"`
-	Finished  *time.Time  `json:"finished,omitempty"`
-	Passes    []ScrubPass `json:"passes,omitempty"`
-	// only while it runs
-	ReadBps  float64 `json:"readBps,omitempty"`  // bytes a second read from the source, last 10 s
-	PicsPerS float64 `json:"picsPerS,omitempty"` // pictures decoded a second, last 10 s
-	PosS     int     `json:"posS,omitempty"`     // film time of the last keyframe read
+// ScrubSet is one stored set in the admin page's Scrub pictures list.
+type ScrubSet struct {
+	Key       string    `json:"key"`
+	Title     string    `json:"title,omitempty"`
+	Name      string    `json:"name,omitempty"` // file name, never the URL
+	From      string    `json:"from,omitempty"` // "client": a TV handed it in
+	Count     int       `json:"count"`
+	IntervalS int       `json:"intervalS"`
+	Width     int       `json:"width,omitempty"`
+	DurationS int       `json:"durationS,omitempty"`
+	Bytes     int64     `json:"bytes"`
+	Stored    time.Time `json:"stored"`
 }
 
-// ScrubPass is one pass of a job: the one-a-minute set, or the fine set.
-type ScrubPass struct {
-	Name    string `json:"name"` // coarse | fine | all
-	Done    int    `json:"done"`
-	Total   int    `json:"total"`
-	TookS   int    `json:"tookS"`
-	Running bool   `json:"running,omitempty"`
-	EtaS    int    `json:"etaS,omitempty"` // seconds left in the running pass, at this run's pace; 0 when unknown
-}
-
-// ScrubReport is GET /admin/scrub.
+// ScrubReport is GET /admin/scrub: the sets the server holds.
 type ScrubReport struct {
-	Running int        `json:"running"`
-	Queued  int        `json:"queued"`
-	Done    int        `json:"done"`
-	Bytes   int64      `json:"bytes"`
-	GPU     string     `json:"gpu"` // vaapi | none
-	Jobs    []ScrubJob `json:"jobs"`
+	Count int        `json:"count"`
+	Bytes int64      `json:"bytes"`
+	Sets  []ScrubSet `json:"sets"`
 }
 
 func (s *server) adminScrub(w http.ResponseWriter, r *http.Request) {
 	if s.Scrub == nil {
-		writeJSON(w, http.StatusOK, "no-store", ScrubReport{Jobs: []ScrubJob{}, GPU: s.Probe.HWAccel})
+		writeJSON(w, http.StatusOK, "no-store", ScrubReport{Sets: []ScrubSet{}})
 		return
 	}
-	rep := s.Scrub.Jobs()
+	rep := s.Scrub.Sets()
 	ctx, cancel := context.WithTimeout(usage.WithClient(r.Context(), "Admin page"), 8*time.Second)
 	defer cancel()
-	for i := range rep.Jobs {
-		rep.Jobs[i].Title = s.titleName(ctx, rep.Jobs[i].Title)
+	for i := range rep.Sets {
+		rep.Sets[i].Title = s.titleName(ctx, rep.Sets[i].Title)
 	}
 	writeJSON(w, http.StatusOK, "no-store", rep)
 }
@@ -138,19 +106,6 @@ func (s *server) titleName(ctx context.Context, id string) string {
 	names[id] = n
 	namesMu.Unlock()
 	return n
-}
-
-func (s *server) adminScrubAgain(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	if s.Scrub == nil || !fileKeyRE.MatchString(key) {
-		s.notConfigured(w, "scrub")
-		return
-	}
-	if err := s.Scrub.Again(r.Context(), key); err != nil {
-		writeJSON(w, http.StatusConflict, "no-store", map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, "no-store", map[string]bool{"ok": true})
 }
 
 func (s *server) adminScrubClear(w http.ResponseWriter, _ *http.Request) {
@@ -209,7 +164,7 @@ func (s *server) adminOverview(w http.ResponseWriter, r *http.Request) {
 		note("No library server.", "Add Jellyfin under Settings, Integrations.")
 	}
 	if s.Scrub == nil {
-		note("Scrub pictures are off.", "ffmpeg was not found, or SCRUB_ENABLED is false.")
+		note("Scrub pictures are off.", "SCRUB_ENABLED is false.")
 	}
 	out["notes"] = notes
 	writeJSON(w, http.StatusOK, "no-store", out)
@@ -231,7 +186,6 @@ var integrations = []integration{
 	{"tmdb", []string{"TMDB_TOKEN"}, testTMDB},
 	{"mdblist", []string{"MDBLIST_API_KEY"}, testMDBList},
 	{"radarr", []string{"RADARR_URL", "RADARR_API_KEY"}, testRadarr},
-	{"pictures", []string{"SCRUB_STREAMS", "SCRUB_FINE"}, nil},
 }
 
 func integrationOf(id string) *integration {
@@ -289,11 +243,8 @@ func (s *server) adminSettings(w http.ResponseWriter, _ *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, "no-store", map[string]any{
 		"integrations": out,
-		"scrub": map[string]any{
-			"streams": s.Config.ScrubStreams, "fine": s.Config.ScrubFine,
-			"intervalS": s.Config.ScrubIntervalS, "gpu": s.Probe.HWAccel, "on": s.Scrub != nil,
-		},
-		"trakt": s.traktState(),
+		"scrub":        map[string]any{"on": s.Scrub != nil},
+		"trakt":        s.traktState(),
 	})
 }
 

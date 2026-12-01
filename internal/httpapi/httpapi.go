@@ -3,7 +3,6 @@
 package httpapi
 
 import (
-	"context"
 	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
@@ -25,46 +24,30 @@ import (
 	"github.com/bchoor/marquee-server/internal/usage"
 )
 
-// Scrubber is the seam between this package and internal/scrub.
-//
-// Step 1 only registers the /scrub routes. The scrub engine (step 3) provides
-// a type implementing this interface and main.go passes it in Options.Scrub.
-// While Options.Scrub is nil the /scrub routes answer 404 and /server.json
-// reports scrub as false. httpapi validates fileKey (see fileKeyRE) before
-// calling; the implementation owns status codes, headers and bodies for
-// section 3.6 of the spec, and must never log the ?url= query value.
+// Scrubber is the seam between this package and internal/scrub, which keeps and serves
+// the scrub pictures the TVs make and hand in. The server makes none itself.
+// While Options.Scrub is nil the /scrub routes answer 404 and /server.json reports scrub
+// as false. httpapi validates fileKey (see fileKeyRE) before calling; the implementation
+// owns status codes, headers and bodies.
 type Scrubber interface {
-	// ServeBIF handles GET /scrub/{fileKey}.bif: it starts or joins the job and
-	// answers 200 (BIF), 202, 404, 409, 429 or 502.
+	// ServeBIF handles GET /scrub/{fileKey}.bif: 200 with the stored set, or 404.
 	ServeBIF(w http.ResponseWriter, r *http.Request, fileKey string)
-	// ServeStatus handles GET /scrub/{fileKey}.json: job status, never starts a job.
+	// ServeStatus handles GET /scrub/{fileKey}.json: whether a set is stored.
 	ServeStatus(w http.ResponseWriter, r *http.Request, fileKey string)
 	// ServePut handles PUT /scrub/{fileKey}.bif: a client hands in the pictures it made itself.
 	ServePut(w http.ResponseWriter, r *http.Request, key string)
-	// ServeCancel handles DELETE /scrub/{fileKey}: pauses the job and keeps its
-	// pictures; the next GET .bif resumes it.
+	// ServeCancel handles DELETE /scrub/{fileKey}, which older clients still send: 200, nothing to do.
 	ServeCancel(w http.ResponseWriter, r *http.Request, fileKey string)
-	// Settings reports what /server.json shows under "scrub".
-	Settings() ScrubSettings
-	// Jobs, Again and Clear serve the admin page's Scrub pictures.
-	Jobs() ScrubReport
-	Again(ctx context.Context, fileKey string) error
+	// Sets and Clear serve the admin page's Scrub pictures.
+	Sets() ScrubReport
 	Clear() int
-}
-
-// ScrubSettings is the "scrub" object of /server.json.
-type ScrubSettings struct {
-	IntervalS int    `json:"intervalS"`
-	Width     int    `json:"width"`
-	HWAccel   string `json:"hwaccel"`
 }
 
 // Options wires the server.
 type Options struct {
 	Config config.Config
-	Probe  config.Probe
 	Log    *slog.Logger
-	Scrub  Scrubber // nil until step 3
+	Scrub  Scrubber // nil when SCRUB_ENABLED is false
 
 	// Each of these is nil when its integration is not configured; its routes
 	// then answer 404 and /server.json reports the feature as false.
@@ -151,7 +134,6 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /admin/overview", s.adminOverview)
 	mux.HandleFunc("GET /admin/scrub", s.adminScrub)
 	mux.HandleFunc("DELETE /admin/scrub", s.adminScrubClear)
-	mux.HandleFunc("POST /admin/scrub/{key}/again", s.adminScrubAgain)
 	mux.HandleFunc("GET /admin/tvs", s.adminTVs)
 	mux.HandleFunc("DELETE /admin/tvs/{name}", s.adminTVForget)
 	mux.HandleFunc("GET /admin/settings", s.adminSettings)
@@ -242,11 +224,6 @@ func (s *server) serverDoc(w http.ResponseWriter, _ *http.Request) {
 			"trakt":    c.TraktClientID != "",
 			"radarr":   c.RadarrURL != "" && c.RadarrKey != "",
 		},
-	}
-	if scrubOn {
-		doc["scrub"] = s.Scrub.Settings()
-	} else {
-		doc["scrub"] = ScrubSettings{IntervalS: c.ScrubIntervalS, Width: c.ScrubWidth, HWAccel: s.Probe.HWAccel}
 	}
 	writeJSON(w, http.StatusOK, "public, max-age=60", doc)
 }
