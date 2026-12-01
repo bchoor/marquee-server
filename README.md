@@ -23,7 +23,7 @@ Status: skeleton plus library, TMDB and scores routes. The scrub engine is still
 | `GET /icon.png` | the app icon, for the Unraid template (always open) |
 | `GET /tmdb/3/...`, `GET /omdb/{imdb}.json` | cached TMDB lookups / MDBList scores (the scores route keeps its old name for the TVs) |
 | `GET /events` | server-sent events: `trakt.rows` when the Trakt rows change, `trakt.progress` when the watch state changes; a `: ping` comment every 25 s |
-| `GET /trakt/status` | `{signedIn,user,avatar,pending,error}` (`avatar`: the account's Trakt picture URL, when it has one; per profile with `X-Marquee-Profile`) (404 until `TRAKT_CLIENT_ID` is set) |
+| `GET /trakt/status` | `{signedIn,user,pending,error}` (404 until `TRAKT_CLIENT_ID` is set) |
 | `POST /trakt/signin` / `DELETE /trakt/signin` | start a device-code sign-in (`{userCode,verificationUrl,expires}`; the server polls Trakt itself) / sign out |
 | `GET /trakt/rows` | `{"rows":[{title,kind,items:[{id,type,name,year,description,poster,background}]}]}`: Watchlist, the account's own lists, Recommended, Trending; rebuilt when Trakt shows activity (checked once a minute; Trakt has no webhooks) and every 6 h |
 | `POST /trakt/watchlist` | `{id,type,on}` adds to or takes off the watchlist |

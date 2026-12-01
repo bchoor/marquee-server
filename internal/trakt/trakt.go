@@ -57,8 +57,6 @@ type token struct {
 	Refresh string    `json:"refresh_token"`
 	Expires time.Time `json:"expires"`
 	User    string    `json:"user,omitempty"`
-	// Avatar is the account's picture on Trakt (a public image URL), shown in the app's profile picker
-	Avatar string `json:"avatar,omitempty"`
 }
 
 // SignIn is a pending device-code sign-in shown on the TV.
@@ -220,9 +218,6 @@ func (t *Trakt) Status() map[string]any {
 	out := map[string]any{"signedIn": t.tok != nil}
 	if t.tok != nil {
 		out["user"] = t.tok.User
-		if t.tok.Avatar != "" {
-			out["avatar"] = t.tok.Avatar
-		}
 	}
 	if p := t.pending; p != nil && time.Now().Before(p.Expires) {
 		out["pending"] = p
@@ -492,11 +487,6 @@ func (t *Trakt) loadUser() {
 		User struct {
 			Username string `json:"username"`
 			Name     string `json:"name"`
-			Images   struct {
-				Avatar struct {
-					Full string `json:"full"`
-				} `json:"avatar"`
-			} `json:"images"`
 		} `json:"user"`
 	}
 	if json.Unmarshal(a.body, &s) != nil {
@@ -509,7 +499,6 @@ func (t *Trakt) loadUser() {
 	t.mu.Lock()
 	if t.tok != nil {
 		t.tok.User = name
-		t.tok.Avatar = s.User.Images.Avatar.Full
 		t.save(t.tok)
 	}
 	t.mu.Unlock()
