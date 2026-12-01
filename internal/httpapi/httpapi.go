@@ -39,6 +39,8 @@ type Scrubber interface {
 	ServeBIF(w http.ResponseWriter, r *http.Request, fileKey string)
 	// ServeStatus handles GET /scrub/{fileKey}.json: job status, never starts a job.
 	ServeStatus(w http.ResponseWriter, r *http.Request, fileKey string)
+	// ServePut handles PUT /scrub/{fileKey}.bif: a client hands in the pictures it made itself.
+	ServePut(w http.ResponseWriter, r *http.Request, key string)
 	// ServeCancel handles DELETE /scrub/{fileKey}: pauses the job and keeps its
 	// pictures; the next GET .bif resumes it.
 	ServeCancel(w http.ResponseWriter, r *http.Request, fileKey string)
@@ -102,6 +104,7 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /server.json", s.serverDoc)
 	mux.HandleFunc("GET /scrub/{name}", s.scrub)
 	mux.HandleFunc("DELETE /scrub/{name}", s.scrubCancel)
+	mux.HandleFunc("PUT /scrub/{name}", s.scrubPut)
 	mux.HandleFunc("GET /library/movie/{imdb}", s.libMovie)
 	mux.HandleFunc("GET /library/series/{imdb}/{season}/{episode}", s.libEpisode)
 	mux.HandleFunc("GET /tmdb/3/{path...}", s.tmdb)
@@ -300,6 +303,24 @@ func (s *server) scrubCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Scrub.ServeCancel(w, r, key)
+}
+
+func (s *server) scrubPut(w http.ResponseWriter, r *http.Request) {
+	if s.Scrub == nil || !s.Config.ScrubEnabled {
+		http.NotFound(w, r)
+		return
+	}
+	name := r.PathValue("name")
+	key := strings.TrimSuffix(name, ".bif")
+	if key == name {
+		http.NotFound(w, r)
+		return
+	}
+	if !fileKeyRE.MatchString(key) {
+		writeJSON(w, http.StatusBadRequest, "no-store", map[string]string{"error": "bad fileKey"})
+		return
+	}
+	s.Scrub.ServePut(w, r, key)
 }
 
 func (s *server) scrub(w http.ResponseWriter, r *http.Request) {

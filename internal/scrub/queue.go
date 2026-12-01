@@ -760,6 +760,11 @@ func (s *Service) ServeBIF(w http.ResponseWriter, r *http.Request, key string) {
 		s.answerRunning(w, r, key, j)
 		return
 	}
+	// make=0: a client that makes the pictures itself only asks whether they exist; nothing is started
+	if q.Get("make") == "0" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no pictures yet"}, 0)
+		return
+	}
 	if m != nil {
 		switch m.State {
 		case stConflict:

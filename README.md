@@ -36,7 +36,8 @@ Status: skeleton plus library, TMDB and scores routes. The scrub engine is still
 | `GET /household` / `PUT /household` | what every TV shares: `{traktClientId,traktClientSecret,mainName,profiles:[{name,avatar}],updatedAt}`; a PUT older than the held copy answers 409. The app calls Trakt itself; the server only keeps this copy for new TVs |
 | `GET /dead-sources` / `POST /dead-sources` | sources marked DOWN on any TV: `{"marks":{key:{at,dead}}}` (`dead: false` is a clear; the newer wins; a week kept) |
 | `GET /spots?profile=` / `POST /spots?profile=` | a profile's spot in each film or episode, per cut (`{id,cut,ms,durationMs,at}`), sent every 5 s while a TV plays; `ms: 0` forgets the title |
-| `GET /scrub/{fileKey}.bif` / `.json` | 404 until the scrub engine lands |
+| `GET /scrub/{fileKey}.bif` / `.json` | scrub pictures (BIF) for a file, and the job's status. `?make=0` only asks: 404 when there are none, and no job starts |
+| `PUT /scrub/{fileKey}.bif?title=&durationMs=` | a client that made the pictures itself hands the finished BIF in (at most 64 MB); a file that already has its set keeps it |
 | `GET /plugins` | configured plugins and whether each is up (empty list when none) |
 | `/plugins/{id}/{op}/...` | passed through to a plugin; see [docs/plugins.md](docs/plugins.md) |
 | `GET /plugins/{id}/stremio/manifest.json` | the same plugin as a Stremio add-on (rows, meta, streams with DRM details) |
