@@ -34,7 +34,6 @@ Status: skeleton plus library, TMDB and scores routes. The scrub engine is still
 | `GET /trakt/ratings` | thumbs on films and whole shows: `{"ratings": {"tt…": "up" \| "down"}}`, from Trakt ratings (7-10 up, 1-4 down) |
 | `POST /trakt/ratings` | `{id,type,thumb}` sets thumbs up (Trakt 10), down (Trakt 1), or `thumb: ""` clears the rating |
 | `GET /scrub/{fileKey}.bif` / `.json` | 404 until the scrub engine lands |
-
 | `GET /plugins` | configured plugins and whether each is up (empty list when none) |
 | `/plugins/{id}/{op}/...` | passed through to a plugin; see [docs/plugins.md](docs/plugins.md) |
 
