@@ -36,6 +36,10 @@ type Scrubber interface {
 	ServeStatus(w http.ResponseWriter, r *http.Request, fileKey string)
 	// ServePut handles PUT /scrub/{fileKey}.bif: a client hands in the pictures it made itself.
 	ServePut(w http.ResponseWriter, r *http.Request, key string)
+	// ServePartPut handles PUT /scrub/{fileKey}.part.bif: the pictures a client has made so far.
+	ServePartPut(w http.ResponseWriter, r *http.Request, key string)
+	// ServePart handles GET /scrub/{fileKey}.part.bif: the pictures made so far, or 404.
+	ServePart(w http.ResponseWriter, r *http.Request, key string)
 	// ServeCancel handles DELETE /scrub/{fileKey}, which older clients still send: 200, nothing to do.
 	ServeCancel(w http.ResponseWriter, r *http.Request, fileKey string)
 	// Sets and Clear serve the admin page's Scrub pictures.
@@ -297,16 +301,23 @@ func (s *server) scrubPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	key := strings.TrimSuffix(name, ".bif")
-	if key == name {
-		http.NotFound(w, r)
-		return
+	key, part := strings.CutSuffix(name, ".part.bif")
+	if !part {
+		key = strings.TrimSuffix(name, ".bif")
+		if key == name {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	if !fileKeyRE.MatchString(key) {
 		writeJSON(w, http.StatusBadRequest, "no-store", map[string]string{"error": "bad fileKey"})
 		return
 	}
-	s.Scrub.ServePut(w, r, key)
+	if part {
+		s.Scrub.ServePartPut(w, r, key)
+	} else {
+		s.Scrub.ServePut(w, r, key)
+	}
 }
 
 func (s *server) scrub(w http.ResponseWriter, r *http.Request) {
@@ -316,8 +327,10 @@ func (s *server) scrub(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	var key string
-	var bif bool
+	var bif, part bool
 	switch {
+	case strings.HasSuffix(name, ".part.bif"):
+		key, part = strings.TrimSuffix(name, ".part.bif"), true
 	case strings.HasSuffix(name, ".bif"):
 		key, bif = strings.TrimSuffix(name, ".bif"), true
 	case strings.HasSuffix(name, ".json"):
@@ -330,7 +343,9 @@ func (s *server) scrub(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, "no-store", map[string]string{"error": "bad fileKey"})
 		return
 	}
-	if bif {
+	if part {
+		s.Scrub.ServePart(w, r, key)
+	} else if bif {
 		s.Scrub.ServeBIF(w, r, key)
 	} else {
 		s.Scrub.ServeStatus(w, r, key)

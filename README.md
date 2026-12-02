@@ -38,6 +38,8 @@ Status: skeleton plus library, TMDB and scores routes. `/server.json` reports a 
 | `GET /spots?profile=` / `POST /spots?profile=` | a profile's spot in each film or episode, per cut (`{id,cut,ms,durationMs,at}`), sent every 5 s while a TV plays; `ms: 0` forgets the title |
 | `GET /scrub/{fileKey}.bif?title=&durationMs=` / `.json` | the stored scrub pictures (BIF) for a file, or for another file of the same title and length (within 10 s); 404 when there are none. Nothing is ever made: `url=` and `make=` are ignored. A library file (`jf-`/`em-` key) gets the media server's own pictures |
 | `PUT /scrub/{fileKey}.bif?title=&durationMs=` | a client that made the pictures itself hands the finished BIF in (at most 64 MB); a file that already has its set keeps it |
+| `PUT /scrub/{fileKey}.part.bif?title=&durationMs=` | the pictures a client has made so far (a BIF with an empty entry for each spot not made yet), sent about every minute and when the film closes; never served as the full set, removed when the full set arrives |
+| `GET /scrub/{fileKey}.part.bif?title=&durationMs=` | the part set of this file, or of another file of the same title and length with the most pictures; 404 when there is none or the full set is stored. Another play starts from it and makes only the missing spots |
 | `DELETE /scrub/{fileKey}` | 200, does nothing; older apps send it when playback ends |
 | `GET /plugins` | configured plugins and whether each is up (empty list when none) |
 | `/plugins/{id}/{op}/...` | passed through to a plugin; see [docs/plugins.md](docs/plugins.md) |

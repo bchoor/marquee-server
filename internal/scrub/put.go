@@ -54,6 +54,47 @@ func checkBIF(b []byte) (count int, unitMs int64, width int, err error) {
 	return int(n), unitMs, cfg.Width, nil
 }
 
+// checkPartBIF reports the spot count and how many spots have a picture of a part set:
+// Roku's layout like checkBIF, where a spot without a picture is an empty entry. At least
+// one picture must be there and be a JPEG.
+func checkPartBIF(b []byte) (count, pictures int, err error) {
+	if len(b) < 72 || !bytes.Equal(b[:8], []byte{0x89, 'B', 'I', 'F', 0x0D, 0x0A, 0x1A, 0x0A}) {
+		return 0, 0, errors.New("not a BIF file")
+	}
+	n := int64(binary.LittleEndian.Uint32(b[12:]))
+	first := 64 + 8*(n+1)
+	if n < 1 || first > int64(len(b)) {
+		return 0, 0, errors.New("the picture count does not fit the file")
+	}
+	prev, firstPic := first, int64(-1)
+	for i := int64(0); i <= n; i++ {
+		at := 64 + 8*i
+		t, off := binary.LittleEndian.Uint32(b[at:]), int64(binary.LittleEndian.Uint32(b[at+4:]))
+		switch {
+		case i < n && int64(t) != i:
+			return 0, 0, errors.New("the index is not one entry per spot")
+		case i == n && t != 0xFFFFFFFF:
+			return 0, 0, errors.New("the index has no end marker")
+		case i == 0 && off != first, off < prev, off > int64(len(b)), i == n && off != int64(len(b)):
+			return 0, 0, errors.New("the index does not fit the file")
+		}
+		if i > 0 && off > prev {
+			pictures++
+			if firstPic < 0 {
+				firstPic = prev
+			}
+		}
+		prev = off
+	}
+	if firstPic < 0 {
+		return 0, 0, errors.New("no pictures")
+	}
+	if _, jerr := jpeg.DecodeConfig(bytes.NewReader(b[firstPic:])); jerr != nil {
+		return 0, 0, errors.New("the first picture is not a JPEG")
+	}
+	return int(n), pictures, nil
+}
+
 // ServePut answers PUT /scrub/{fileKey}.bif: a client that made a file's pictures itself
 // hands the finished set in, so the next client gets it at once.
 // ?title= and ?durationMs= are kept, so other files of the same title and length use it too.
@@ -107,6 +148,7 @@ func (s *Service) ServePut(w http.ResponseWriter, r *http.Request, key string) {
 		return
 	}
 	s.addTitle(m)
+	s.dropPart(key)
 	s.log.Info("scrub handed in", "key", key, "pictures", count, "bytes", len(body))
 	writeJSON(w, http.StatusOK, map[string]any{"state": stDone, "count": count}, 0)
 }
