@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +29,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	extism "github.com/extism/go-sdk"
@@ -578,7 +580,7 @@ func (w *wasmPlugin) hostHTTP(ctx context.Context, in []byte) []byte {
 		if errors.As(err, &ue) && strings.Contains(ue.Err.Error(), "not allowed") {
 			msg = ue.Err.Error()
 		}
-		w.rt.log.Info("plugin http failed", "id", w.id, "host", u.Hostname())
+		w.rt.log.Info("plugin http failed", "id", w.id, "host", u.Hostname(), "why", failReason(ctx, err))
 		return mustJSON(httpResp{Error: msg})
 	}
 	defer resp.Body.Close()
@@ -592,6 +594,36 @@ func (w *wasmPlugin) hostHTTP(ctx context.Context, in []byte) []byte {
 	}
 	w.rt.log.Debug("plugin http", "id", w.id, "host", u.Hostname(), "status", resp.StatusCode)
 	return mustJSON(out)
+}
+
+// failReason names why a plugin's request got no answer, in a few fixed words
+// (never the error text itself, which can carry the link)
+func failReason(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "timed out after " + httpTimeout.String()
+	case errors.Is(ctx.Err(), context.Canceled):
+		return "caller gave up (the TV's request ended)"
+	}
+	var dns *net.DNSError
+	var op *net.OpError
+	switch {
+	case errors.As(err, &dns):
+		return "name lookup failed"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection reset"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "connection closed early"
+	case strings.Contains(err.Error(), "tls:") || strings.Contains(err.Error(), "x509:"):
+		return "TLS failed"
+	case strings.Contains(err.Error(), "not allowed"), strings.Contains(err.Error(), "too many redirects"):
+		return "redirect refused"
+	case errors.As(err, &op):
+		return "network error (" + op.Op + ")"
+	}
+	return "other"
 }
 
 func (w *wasmPlugin) allowedHost(h string) bool {
