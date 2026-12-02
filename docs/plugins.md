@@ -109,6 +109,7 @@ Image URLs must load without a token, because the TV fetches them directly.
  "headers":{"User-Agent":"..."},
  "drm":{"type":"widevine","license_url":"https://...","license_headers":{}},
  "subtitles":[{"url":"https://...vtt","lang":"en","label":"English"}],
+ "scrub":{"kind":"images","url":"https://.../thumb?s={s}","every":10},
  "resume_s":0,"live":false}
 ```
 
@@ -116,6 +117,13 @@ Image URLs must load without a token, because the TV fetches them directly.
 segment request. `subtitles` is optional: side-loaded WebVTT files for a
 stream whose manifest carries no text tracks. The host passes them on as the
 Stremio stream's `subtitles`, and never logs their URLs.
+
+`scrub` is optional: how the app makes scrub-bar pictures when it cannot read
+the stream itself (an encrypted one, for example). With none, the app reads the
+stream's keyframes. `kind` names the way; `images` means `url` gives one JPEG
+for the second put in place of `{s}`, a new picture every `every` seconds, with
+no token. The host passes it on as the Stremio stream's `scrub` and never logs
+the link. The app skips a `kind` it does not know and makes no pictures.
 
 Optional, `POST /stream/progress` with
 `{"series","season","episode","ms","duration_ms"}`: the app reports where an

@@ -323,6 +323,11 @@ func (h *Host) stStream(r *http.Request, p *plugin, full string) (any, error) {
 			Lang  string `json:"lang"`
 			Label string `json:"label"`
 		} `json:"subtitles"`
+		Scrub *struct {
+			Kind  string `json:"kind"`
+			URL   string `json:"url"`
+			Every int    `json:"every"`
+		} `json:"scrub"`
 	}
 	if err := h.call(r.Context(), p, r, "/stream/"+url.PathEscape(itemID)+q, &st); err != nil {
 		return nil, err
@@ -354,6 +359,18 @@ func (h *Host) stStream(r *http.Request, p *plugin, full string) (any, error) {
 	}
 	if len(subs) > 0 {
 		s["subtitles"] = subs
+	}
+	// how the app makes scrub pictures for a stream it cannot read itself (docs/plugins.md); passed on
+	// as given, the host never fetches or logs the link
+	if sc := st.Scrub; sc != nil && sc.Kind != "" {
+		hint := map[string]any{"kind": sc.Kind}
+		if sc.URL != "" {
+			hint["url"] = sc.URL
+		}
+		if sc.Every > 0 {
+			hint["every"] = sc.Every
+		}
+		s["scrub"] = hint
 	}
 	return map[string]any{"streams": []any{s}}, nil
 }
