@@ -334,7 +334,10 @@ func (h *Host) stStream(r *http.Request, p *plugin, full string) (any, error) {
 	}
 	p.mu.Unlock()
 	s := map[string]any{"url": st.ManifestURL, "name": name, "title": name, "manifestType": st.ManifestType,
-		"behaviorHints": map[string]any{"notWebReady": true, "bingeGroup": "plugin-" + p.id}}
+		// filename names this one episode or film: the app keeps a source's DOWN mark and audio choice by it,
+		// and with only the plugin's name every title of the plugin shared one mark (one failed start
+		// showed all of them DOWN)
+		"behaviorHints": map[string]any{"notWebReady": true, "bingeGroup": "plugin-" + p.id, "filename": p.id + "-" + itemID}}
 	if len(st.Headers) > 0 {
 		s["behaviorHints"].(map[string]any)["proxyHeaders"] = map[string]any{"request": st.Headers}
 	}
