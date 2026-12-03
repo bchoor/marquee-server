@@ -1,5 +1,7 @@
 # marquee-server
 
+> **Moved.** marquee-server now lives in [bchoor/marquee](https://github.com/bchoor/marquee) under [`server/`](https://github.com/bchoor/marquee/tree/main/server), with its full history. This repository is archived. The image name, `ghcr.io/bchoor/marquee-server`, is unchanged.
+
 The [Marquee](https://github.com/bchoor/marquee) TV app works on its own against your Stremio account. Adding marquee-server unlocks more:
 
 - scrub pictures (BIF): a TV makes them while it plays a film and hands them in; the server keeps them and gives them to the next TV. The server makes none itself and never reads a stream
